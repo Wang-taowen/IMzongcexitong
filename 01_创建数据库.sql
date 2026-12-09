@@ -228,6 +228,20 @@ CREATE TABLE student_year_assessment (
     FOREIGN KEY (rule_id) REFERENCES assessment_rule(rule_id)
 ) COMMENT='学生学年测评（班级快照、规则、A/B1 基础分与不合格标记）';
 
+-- v14 G1：不参评豁免。公示前要求"在册学生要么有测评档案，要么有本年度的显式豁免"，
+-- 避免漏建档的学生被静默漏出公示名单、优秀配额分母失真。豁免只由管理员登记/撤销，
+-- 每次操作写 admin_operation_log；本表只存当前有效豁免（非历史流水）。
+CREATE TABLE assessment_exemption (
+    year_id VARCHAR(24) NOT NULL,
+    student_id VARCHAR(24) NOT NULL,
+    reason VARCHAR(255) NOT NULL,
+    created_by VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    PRIMARY KEY (year_id, student_id),
+    FOREIGN KEY (year_id) REFERENCES academic_year(year_id),
+    FOREIGN KEY (student_id) REFERENCES student(student_id)
+) COMMENT='学生学年不参评豁免（公示完整性校验用）';
+
 CREATE TABLE application_form (
     form_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     student_id VARCHAR(24) NOT NULL,
@@ -315,11 +329,14 @@ CREATE TABLE review_record (
     reviewer_id INT UNSIGNED NOT NULL,
     stage ENUM('initial','counselor','final') NOT NULL,
     round_no INT UNSIGNED NOT NULL,
+    -- v14 G3：同一轮同一阶段在管理员恢复条目后允许再次决定，revision 从 1 递增；
+    -- 正常流程每轮每阶段仍只有 revision=1 一条，历史决定全部保留可追溯。
+    revision TINYINT UNSIGNED NOT NULL DEFAULT 1,
     reviewed_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     decision ENUM('pass','return') NOT NULL,
     opinion TEXT NULL,
     approved_score DECIMAL(10,2) NULL,
-    UNIQUE (item_id, round_no, stage),
+    UNIQUE (item_id, round_no, stage, revision),
     CHECK (round_no > 0 AND
       ((stage = 'final' AND decision = 'pass' AND approved_score IS NOT NULL AND approved_score >= 0)
        OR ((stage <> 'final' OR decision <> 'pass') AND approved_score IS NULL))),
@@ -478,6 +495,29 @@ CREATE TABLE status_change_log (
     KEY (changed_at)
 ) COMMENT='实体状态变更日志';
 
+-- v14 G2：基础分变更留痕。申报截止到公示之间 A/B1 与不合格标记仍可修改，
+-- 原实现无任何日志；AFTER UPDATE 触发器把字段级前后值、操作者、时间写入本表。
+-- 故意不设外键；无论改动来自 set_base_assessment、abandon_form 还是管理员直改都会留痕。
+CREATE TABLE base_score_change_log (
+    change_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id VARCHAR(24) NOT NULL,
+    year_id VARCHAR(24) NOT NULL,
+    old_class_id VARCHAR(24) NULL,
+    new_class_id VARCHAR(24) NULL,
+    old_a_score DECIMAL(5,2) NULL,
+    new_a_score DECIMAL(5,2) NULL,
+    old_b1_input DECIMAL(7,3) NULL,
+    new_b1_input DECIMAL(7,3) NULL,
+    old_a_failed TINYINT(1) NULL,
+    new_a_failed TINYINT(1) NULL,
+    old_academic_failed TINYINT(1) NULL,
+    new_academic_failed TINYINT(1) NULL,
+    operator_login VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    changed_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    KEY (student_id, year_id, changed_at),
+    KEY (changed_at)
+) COMMENT='基础分/班级快照变更日志';
+
 DELIMITER $$
 
 -- 内部过程。角色没有调用权限。每个写操作按学年串行，避免提交、审核、公示交叉。
@@ -490,6 +530,30 @@ BEGIN
     FROM academic_year WHERE year_id = p_year FOR UPDATE;
     IF p_status IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年不存在';
+    END IF;
+END$$
+
+-- v14 G6：同一年级同一年内锁定同一规则版本。
+-- 建档时优先沿用本学年同年级已建档学生使用的规则（取最早建档者），
+-- 没有先例才按入学年匹配当前生效的最新规则；publish_year 另有同年级混用规则的一致性守卫。
+CREATE PROCEDURE resolve_student_rule(
+    IN p_year VARCHAR(24), IN p_grade SMALLINT UNSIGNED, OUT p_rule INT UNSIGNED
+)
+READS SQL DATA
+BEGIN
+    SET p_rule = NULL;
+    SELECT a.rule_id INTO p_rule
+    FROM student_year_assessment a JOIN student s ON s.student_id = a.student_id
+    WHERE a.year_id = p_year AND s.grade_year = p_grade
+    ORDER BY a.created_at, a.student_id
+    LIMIT 1;
+    IF p_rule IS NULL THEN
+        SELECT ar.rule_id INTO p_rule
+        FROM assessment_rule ar
+        WHERE ar.cohort = IF(p_grade <= 2024, 'le2024', 'ge2025')
+          AND ar.effective_on <= UTC_DATE()
+        ORDER BY ar.effective_on DESC, ar.rule_id DESC
+        LIMIT 1;
     END IF;
 END$$
 
@@ -511,12 +575,7 @@ BEGIN
     FROM student_year_assessment a
     WHERE a.student_id = p_student AND a.year_id = p_year;
     IF p_rule IS NULL THEN
-        SELECT ar.rule_id INTO p_rule
-        FROM assessment_rule ar
-        WHERE ar.cohort = IF(v_grade <= 2024, 'le2024', 'ge2025')
-          AND ar.effective_on <= UTC_DATE()
-        ORDER BY ar.effective_on DESC, ar.rule_id DESC
-        LIMIT 1;
+        CALL resolve_student_rule(p_year, v_grade, p_rule);
     END IF;
     IF p_rule IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '没有匹配该年级的测评规则';
@@ -773,6 +832,7 @@ BEGIN
     DECLARE v_sum DECIMAL(10,2);
     DECLARE v_locked BIGINT UNSIGNED;
     DECLARE v_review BIGINT UNSIGNED;
+    DECLARE v_rev TINYINT UNSIGNED;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
         ROLLBACK;
@@ -820,8 +880,12 @@ BEGIN
     ELSEIF p_final_score IS NOT NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有终审通过时填写核定分';
     END IF;
-    INSERT INTO review_record(item_id, reviewer_id, stage, round_no, decision, opinion, approved_score)
-    VALUES (p_item, v_reviewer, v_stage, v_round, p_decision, p_opinion, p_final_score);
+    -- v14 G3：同一轮同一阶段的再次决定（管理员恢复条目后）revision 取最大值 +1；
+    -- 正常流程首次决定 revision=1，与旧版行为一致。
+    SELECT COALESCE(MAX(revision), 0) + 1 INTO v_rev
+    FROM review_record WHERE item_id = p_item AND round_no = v_round AND stage = v_stage;
+    INSERT INTO review_record(item_id, reviewer_id, stage, round_no, revision, decision, opinion, approved_score)
+    VALUES (p_item, v_reviewer, v_stage, v_round, v_rev, p_decision, p_opinion, p_final_score);
     SET v_review = LAST_INSERT_ID();
     IF v_stage = 'final' AND p_decision = 'pass' THEN
         UPDATE ai_review ar
@@ -876,7 +940,7 @@ BEGIN
         JOIN review_record rr ON rr.review_id = se.review_id
         WHERE se.evidence_id = e.evidence_id AND rr.item_id = p_item
     )) ORDER BY e.evidence_id;
-    SELECT review_id, reviewer_id, stage, round_no, reviewed_at, decision, opinion, approved_score
+    SELECT review_id, reviewer_id, stage, round_no, revision, reviewed_at, decision, opinion, approved_score
     FROM review_record WHERE item_id = p_item ORDER BY review_id;
     COMMIT;
 END$$
@@ -1121,10 +1185,7 @@ BEGIN
     SELECT rule_id INTO v_rule FROM student_year_assessment
     WHERE student_id = p_student AND year_id = p_year;
     IF v_rule IS NULL THEN
-        SELECT rule_id INTO v_rule FROM assessment_rule
-        WHERE cohort = IF(v_grade <= 2024, 'le2024', 'ge2025')
-          AND effective_on <= UTC_DATE()
-        ORDER BY effective_on DESC, rule_id DESC LIMIT 1;
+        CALL resolve_student_rule(p_year, v_grade, v_rule);
         IF v_rule IS NULL THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '没有匹配该年级的测评规则';
         END IF;
@@ -1132,9 +1193,24 @@ BEGIN
     INSERT INTO student_year_assessment(student_id, year_id, class_id, rule_id)
     VALUES (p_student, p_year, v_class, v_rule)
     ON DUPLICATE KEY UPDATE rule_id = rule_id;
+    -- v14 G4：范围校验改用档案里的班级快照（与 review_queue 同口径）。
+    -- 新建档案时快照即当前班级；转专业后已有档案仍归属建档班级的初审员，
+    -- 直到管理员显式更新快照（变更会写入 base_score_change_log）。
+    SELECT class_id INTO v_class FROM student_year_assessment
+    WHERE student_id = p_student AND year_id = p_year;
     SELECT b1_formula, a_cap, b1_cap INTO v_formula, v_a_cap, v_b1_cap
     FROM assessment_rule WHERE rule_id = v_rule;
-    IF CURRENT_ROLE() LIKE '%sa_admin%' THEN SET v_admin = 1; END IF;
+    -- v14 修正：CURRENT_ROLE() 在 SQL SECURITY DEFINER 过程中恒为 NONE（执行上下文是定义者），
+    -- 改为判断调用者是否被授予 sa_admin 角色；若定义者无权读取 mysql.role_edges，
+    -- 回退为 0（不误放行），管理员路径需以具备系统表读取权限的账号作为定义者导入。
+    SET v_admin = 0;
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_admin = 0;
+        SELECT COUNT(*) INTO v_admin FROM mysql.role_edges
+        WHERE TO_USER = SUBSTRING_INDEX(USER(), '@', 1)
+          AND TO_HOST = SUBSTRING_INDEX(USER(), '@', -1)
+          AND FROM_USER = 'sa_admin';
+    END;
     IF v_admin = 0 THEN
         SELECT review_role, class_id INTO v_role, v_scope
         FROM reviewer WHERE login_name = SUBSTRING_INDEX(USER(), '@', 1);
@@ -1171,17 +1247,28 @@ BEGIN
     IF v_role <> 'initial' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有班级初审员可查看基础分录入页';
     END IF;
-    SELECT s.student_id, s.student_name, s.class_id, s.grade_year,
+    SELECT s.student_id, s.student_name, COALESCE(a.class_id, s.class_id) AS class_id, s.grade_year,
            a.a_score, a.b1_input, a.a_failed, a.academic_failed,
-           ar.b1_formula,
-           CASE WHEN ar.b1_formula = 'gpa_x20' THEN '平均绩点'
-                WHEN ar.b1_formula = 'weighted_x08' THEN '加权平均分'
-                ELSE '未建档' END AS b1_label
+           COALESCE(ar.b1_formula, ard.b1_formula) AS b1_formula,
+           CASE COALESCE(ar.b1_formula, ard.b1_formula)
+                WHEN 'gpa_x20' THEN '平均绩点'
+                WHEN 'weighted_x08' THEN '加权平均分'
+                ELSE '未建档' END AS b1_label,
+           COALESCE(ar.a_cap, ard.a_cap) AS a_cap,
+           -- v14：页面直接显示 B1 原始值的填写上限（b1_cap ÷ 换算倍率，通常绩点 4.000 / 加权 100.000）
+           ROUND(COALESCE(ar.b1_cap, ard.b1_cap) /
+                 CASE COALESCE(ar.b1_formula, ard.b1_formula)
+                      WHEN 'gpa_x20' THEN 20 ELSE 0.8 END, 3) AS b1_input_cap
     FROM student s
     LEFT JOIN student_year_assessment a
       ON a.student_id = s.student_id AND a.year_id = p_year
     LEFT JOIN assessment_rule ar ON ar.rule_id = a.rule_id
-    WHERE (v_scope IS NULL OR s.class_id = v_scope)
+    LEFT JOIN assessment_rule ard ON ard.rule_id = (
+        SELECT ar2.rule_id FROM assessment_rule ar2
+        WHERE ar2.cohort = IF(s.grade_year <= 2024, 'le2024', 'ge2025')
+          AND ar2.effective_on <= UTC_DATE()
+        ORDER BY ar2.effective_on DESC, ar2.rule_id DESC LIMIT 1)
+    WHERE (v_scope IS NULL OR COALESCE(a.class_id, s.class_id) = v_scope)
     ORDER BY s.student_id;
 END$$
 
@@ -1196,10 +1283,7 @@ BEGIN
     SELECT rule_id INTO v_rule FROM student_year_assessment
     WHERE student_id = v_student AND year_id = p_year;
     IF v_rule IS NULL THEN
-        SELECT rule_id INTO v_rule FROM assessment_rule
-        WHERE cohort = IF(v_grade <= 2024, 'le2024', 'ge2025')
-          AND effective_on <= UTC_DATE()
-        ORDER BY effective_on DESC, rule_id DESC LIMIT 1;
+        CALL resolve_student_rule(p_year, v_grade, v_rule);
     END IF;
     SELECT p.project_id, p.component, p.rule_key, p.project_name, p.category,
            p.score_cap, p.total_cap, p.max_items, p.evidence_required, p.evidence_requirement
@@ -1393,6 +1477,26 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM student_year_assessment WHERE year_id = p_year) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '没有可发布的测评档案';
     END IF;
+    -- v14 G1：公示名单完整性——在册学生必须已建档或已登记不参评豁免，
+    -- 否则漏建档学生会从公示中静默消失、优秀配额分母失真。
+    IF EXISTS (
+        SELECT 1 FROM student s
+        WHERE NOT EXISTS (SELECT 1 FROM student_year_assessment a
+                          WHERE a.student_id = s.student_id AND a.year_id = p_year)
+          AND NOT EXISTS (SELECT 1 FROM assessment_exemption e
+                          WHERE e.student_id = s.student_id AND e.year_id = p_year)
+    ) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '存在未建档且未登记豁免的学生，公示名单将不完整';
+    END IF;
+    -- v14 G6：同一年级只能使用同一规则版本，避免同年级混口径计分。
+    IF EXISTS (
+        SELECT 1 FROM student_year_assessment a JOIN student s ON s.student_id = a.student_id
+        WHERE a.year_id = p_year
+        GROUP BY s.grade_year
+        HAVING COUNT(DISTINCT a.rule_id) > 1
+    ) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '同一年级存在多个规则版本，请统一档案规则后再公示';
+    END IF;
     IF EXISTS (
         SELECT 1 FROM application_form f JOIN application_item i USING (form_id)
         WHERE f.year_id = p_year AND f.status = 'submitted'
@@ -1443,6 +1547,9 @@ BEGIN
     CALL calc_publication_digest(p_year, v_batch, v_checksum);
     INSERT INTO publication_batch(year_id, checksum) VALUES (p_year, v_checksum);
     UPDATE application_form SET status = 'completed' WHERE year_id = p_year AND status = 'submitted';
+    -- v14 G10：学年公示后，从未提交的草稿表单统一作废，避免永久停留在 draft。
+    UPDATE application_form SET status = 'void', modified_at = UTC_TIMESTAMP(6)
+    WHERE year_id = p_year AND status = 'draft';
     UPDATE academic_year SET status = 'published', published_at = v_batch WHERE year_id = p_year;
     INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
     VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'publish_year', p_year, CONCAT('batch=', v_batch));
@@ -1488,6 +1595,227 @@ BEGIN
             CONCAT('student=', p_student, ', form=', v_form));
     COMMIT;
     SELECT v_form AS form_id, 'void' AS new_status;
+END$$
+
+-- v14 G1：管理员登记不参评豁免。公示完整性校验要求每名在册学生"已建档或已豁免"。
+-- 已建档学生不可再登记（应先走 abandon_form 等既有语义）；学年公示后拒绝登记。
+CREATE PROCEDURE admin_exempt_student(
+    IN p_year VARCHAR(24), IN p_student VARCHAR(24), IN p_reason VARCHAR(255)
+)
+BEGIN
+    DECLARE v_status VARCHAR(16);
+    DECLARE v_admin INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    -- v14 修正：CURRENT_ROLE() 在 DEFINER 过程内恒为 NONE，改用角色授予关系判断调用者；
+    -- 定义者无系统表读取权限时回退拒绝（不误放行）。
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_admin = 0;
+        SELECT COUNT(*) INTO v_admin FROM mysql.role_edges
+        WHERE TO_USER = SUBSTRING_INDEX(USER(), '@', 1)
+          AND TO_HOST = SUBSTRING_INDEX(USER(), '@', -1)
+          AND FROM_USER = 'sa_admin';
+    END;
+    IF v_admin = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅管理员可登记不参评豁免';
+    END IF;
+    IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写豁免原因';
+    END IF;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    START TRANSACTION;
+    SELECT status INTO v_status FROM academic_year WHERE year_id = p_year FOR UPDATE;
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年不存在';
+    END IF;
+    IF v_status = 'published' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年已公示，不可再登记豁免';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM student WHERE student_id = p_student) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学生不存在';
+    END IF;
+    IF EXISTS (SELECT 1 FROM student_year_assessment
+               WHERE student_id = p_student AND year_id = p_year) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '该学生已建档，无需登记豁免';
+    END IF;
+    INSERT INTO assessment_exemption(year_id, student_id, reason, created_by)
+    VALUES (p_year, p_student, p_reason, SUBSTRING_INDEX(USER(), '@', 1))
+    ON DUPLICATE KEY UPDATE reason = p_reason,
+                            created_by = SUBSTRING_INDEX(USER(), '@', 1),
+                            created_at = UTC_TIMESTAMP(6);
+    INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
+    VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'exempt_student', p_year,
+            CONCAT('student=', p_student, ', reason=', p_reason));
+    COMMIT;
+    SELECT p_student AS student_id, p_year AS year_id, 'exempted' AS status;
+END$$
+
+CREATE PROCEDURE admin_unexempt_student(IN p_year VARCHAR(24), IN p_student VARCHAR(24))
+BEGIN
+    DECLARE v_status VARCHAR(16);
+    DECLARE v_admin INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    -- v14 修正：CURRENT_ROLE() 在 DEFINER 过程内恒为 NONE，改用角色授予关系判断调用者；
+    -- 定义者无系统表读取权限时回退拒绝（不误放行）。
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_admin = 0;
+        SELECT COUNT(*) INTO v_admin FROM mysql.role_edges
+        WHERE TO_USER = SUBSTRING_INDEX(USER(), '@', 1)
+          AND TO_HOST = SUBSTRING_INDEX(USER(), '@', -1)
+          AND FROM_USER = 'sa_admin';
+    END;
+    IF v_admin = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅管理员可撤销不参评豁免';
+    END IF;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    START TRANSACTION;
+    SELECT status INTO v_status FROM academic_year WHERE year_id = p_year FOR UPDATE;
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年不存在';
+    END IF;
+    IF v_status = 'published' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年已公示，不可撤销豁免';
+    END IF;
+    DELETE FROM assessment_exemption WHERE year_id = p_year AND student_id = p_student;
+    IF ROW_COUNT() = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '该学生未登记豁免';
+    END IF;
+    INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
+    VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'unexempt_student', p_year,
+            CONCAT('student=', p_student));
+    COMMIT;
+    SELECT p_student AS student_id, p_year AS year_id, 'removed' AS status;
+END$$
+
+-- v14 G3：管理员恢复被驳回的条目（截止后学生无法自行撤回重提时的补救通道）。
+-- 条目回到驳回所在阶段的待审状态，该阶段审核人可重新决定；
+-- review_record 以 revision 递增保留全部历史决定，不覆盖、不删除。
+CREATE PROCEDURE admin_reinstate_item(IN p_item BIGINT UNSIGNED, IN p_reason VARCHAR(255))
+BEGIN
+    DECLARE v_year VARCHAR(24);
+    DECLARE v_status VARCHAR(24);
+    DECLARE v_year_status VARCHAR(16);
+    DECLARE v_opens, v_deadline DATETIME;
+    DECLARE v_stage VARCHAR(16);
+    DECLARE v_decision VARCHAR(12);
+    DECLARE v_new_status VARCHAR(24);
+    DECLARE v_admin INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    -- v14 修正：CURRENT_ROLE() 在 DEFINER 过程内恒为 NONE，改用角色授予关系判断调用者；
+    -- 定义者无系统表读取权限时回退拒绝（不误放行）。
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_admin = 0;
+        SELECT COUNT(*) INTO v_admin FROM mysql.role_edges
+        WHERE TO_USER = SUBSTRING_INDEX(USER(), '@', 1)
+          AND TO_HOST = SUBSTRING_INDEX(USER(), '@', -1)
+          AND FROM_USER = 'sa_admin';
+    END;
+    IF v_admin = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅管理员可恢复被驳回的条目';
+    END IF;
+    IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写恢复原因';
+    END IF;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    START TRANSACTION;
+    SELECT f.year_id, i.status INTO v_year, v_status
+    FROM application_item i JOIN application_form f USING (form_id)
+    WHERE i.item_id = p_item FOR UPDATE;
+    IF v_year IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '申报条目不存在';
+    END IF;
+    CALL lock_assessment_year(v_year, v_year_status, v_opens, v_deadline);
+    IF v_year_status NOT IN ('open','review') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅在申报截止后、公示前的学年可恢复条目';
+    END IF;
+    IF UTC_TIMESTAMP() < v_deadline THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '申报截止前请由学生自行撤回重提';
+    END IF;
+    IF v_status <> 'returned' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有被驳回的条目可恢复';
+    END IF;
+    SELECT stage, decision INTO v_stage, v_decision
+    FROM review_record WHERE item_id = p_item ORDER BY review_id DESC LIMIT 1;
+    IF v_decision IS NULL OR v_decision <> 'return' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '最后一条审核记录不是驳回，无法恢复';
+    END IF;
+    SET v_new_status = CONCAT(v_stage, '_pending');
+    UPDATE application_item SET status = v_new_status WHERE item_id = p_item;
+    INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
+    VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'reinstate_item', v_year,
+            CONCAT('item=', p_item, ', stage=', v_stage, ', reason=', p_reason));
+    COMMIT;
+    SELECT p_item AS item_id, v_new_status AS new_status;
+END$$
+
+-- v14 G3：管理员更正已终审条目的核定分（填错分的事后补救）。
+-- 校验口径与终审一致（申报分 / 单项封顶 / 项目总上限）；原审核记录保留，
+-- 更正本身写 admin_operation_log。已公示学年拒绝更正（校验码已冻结）。
+CREATE PROCEDURE admin_amend_final_score(
+    IN p_item BIGINT UNSIGNED, IN p_score DECIMAL(10,2), IN p_reason VARCHAR(255)
+)
+BEGIN
+    DECLARE v_form BIGINT UNSIGNED;
+    DECLARE v_year VARCHAR(24);
+    DECLARE v_year_status VARCHAR(16);
+    DECLARE v_item_status VARCHAR(24);
+    DECLARE v_claim, v_old, v_item_cap, v_total_cap, v_sum DECIMAL(10,2);
+    DECLARE v_project INT UNSIGNED;
+    DECLARE v_locked BIGINT UNSIGNED;
+    DECLARE v_admin INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    -- v14 修正：CURRENT_ROLE() 在 DEFINER 过程内恒为 NONE，改用角色授予关系判断调用者；
+    -- 定义者无系统表读取权限时回退拒绝（不误放行）。
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_admin = 0;
+        SELECT COUNT(*) INTO v_admin FROM mysql.role_edges
+        WHERE TO_USER = SUBSTRING_INDEX(USER(), '@', 1)
+          AND TO_HOST = SUBSTRING_INDEX(USER(), '@', -1)
+          AND FROM_USER = 'sa_admin';
+    END;
+    IF v_admin = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅管理员可更正终审核定分';
+    END IF;
+    IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写更正原因';
+    END IF;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    START TRANSACTION;
+    SELECT f.form_id, f.year_id, i.status, i.claimed_score, i.final_score, i.project_id
+      INTO v_form, v_year, v_item_status, v_claim, v_old, v_project
+    FROM application_item i JOIN application_form f USING (form_id)
+    WHERE i.item_id = p_item FOR UPDATE;
+    IF v_year IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '申报条目不存在';
+    END IF;
+    SELECT status INTO v_year_status FROM academic_year WHERE year_id = v_year FOR UPDATE;
+    IF v_year_status = 'published' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '学年已公示，不可更正核定分（校验码已冻结）';
+    END IF;
+    IF v_item_status <> 'approved' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有已终审通过的条目可更正核定分';
+    END IF;
+    IF p_score IS NULL OR p_score < 0 OR p_score > v_claim THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '终审核定分须介于零与申报分之间';
+    END IF;
+    SELECT score_cap, total_cap INTO v_item_cap, v_total_cap
+    FROM assessment_project WHERE project_id = v_project;
+    IF p_score > v_item_cap THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '终审核定分不能超过单项封顶分';
+    END IF;
+    SELECT MIN(item_id) INTO v_locked FROM application_item WHERE form_id = v_form FOR UPDATE;
+    SELECT COALESCE(SUM(oi.final_score), 0) INTO v_sum
+    FROM application_item oi
+    WHERE oi.form_id = v_form AND oi.project_id = v_project
+      AND oi.item_id <> p_item AND oi.status = 'approved';
+    IF v_total_cap IS NOT NULL AND v_sum + p_score > v_total_cap THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '该项目核定分合计将超过总上限';
+    END IF;
+    UPDATE application_item SET final_score = p_score WHERE item_id = p_item;
+    INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
+    VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'amend_final_score', v_year,
+            CONCAT('item=', p_item, ', score: ', v_old, '->', p_score, ', reason=', p_reason));
+    COMMIT;
+    SELECT p_item AS item_id, v_old AS old_score, p_score AS new_score;
 END$$
 
 CREATE PROCEDURE my_result(IN p_year VARCHAR(24))
@@ -1752,6 +2080,17 @@ GRANT EXECUTE ON PROCEDURE student_assessment.check_evidence_duplicates TO 'sa_r
 GRANT SELECT ON student_assessment.evidence_duplicates TO 'sa_admin';
 GRANT SELECT ON student_assessment.rule_version_chain TO 'sa_admin', 'sa_analyst';
 GRANT SELECT ON student_assessment.status_change_log TO 'sa_admin';
+
+-- v14：公示完整性（G1）、基础分留痕（G2）、审核更正（G3）。
+-- 豁免表仅管理员可读，写入只能经带审计的 admin_exempt_student / admin_unexempt_student；
+-- 基础分变更日志仅管理员可查；撤回/更正过程带事务与 admin_operation_log，
+-- 与 abandon_form/publish_year 同口径（过程内校验 CURRENT_ROLE）。
+GRANT SELECT ON student_assessment.assessment_exemption TO 'sa_admin';
+GRANT SELECT ON student_assessment.base_score_change_log TO 'sa_admin';
+GRANT EXECUTE ON PROCEDURE student_assessment.admin_exempt_student TO 'sa_admin';
+GRANT EXECUTE ON PROCEDURE student_assessment.admin_unexempt_student TO 'sa_admin';
+GRANT EXECUTE ON PROCEDURE student_assessment.admin_reinstate_item TO 'sa_admin';
+GRANT EXECUTE ON PROCEDURE student_assessment.admin_amend_final_score TO 'sa_admin';
 
 
 -- 已启用学年引用的评分口径保留原版本。变更评分请建立新版本。
@@ -2084,6 +2423,23 @@ CREATE TRIGGER log_item_status AFTER UPDATE ON application_item FOR EACH ROW
 INSERT INTO status_change_log(entity_type, entity_id, old_status, new_status, changed_by)
 SELECT 'application_item', NEW.item_id, OLD.status, NEW.status, SUBSTRING_INDEX(USER(), '@', 1)
 FROM DUAL WHERE OLD.status <> NEW.status;
+
+-- v14（G2）：基础分/班级快照变更日志。A、B1 原始值、不合格标记或班级快照任一变化即留痕，
+-- 补上"截止后临门改分"的审计闭环；单语句 INSERT ... SELECT ... WHERE（NULL 安全比较），
+-- 无变化时零写入（例如仅刷新时间字段的 UPDATE 不会产生日志噪音）。
+CREATE TRIGGER log_base_score_change AFTER UPDATE ON student_year_assessment FOR EACH ROW
+INSERT INTO base_score_change_log(student_id, year_id, old_class_id, new_class_id,
+                                  old_a_score, new_a_score, old_b1_input, new_b1_input,
+                                  old_a_failed, new_a_failed,
+                                  old_academic_failed, new_academic_failed, operator_login)
+SELECT NEW.student_id, NEW.year_id, OLD.class_id, NEW.class_id,
+       OLD.a_score, NEW.a_score, OLD.b1_input, NEW.b1_input,
+       OLD.a_failed, NEW.a_failed,
+       OLD.academic_failed, NEW.academic_failed, SUBSTRING_INDEX(USER(), '@', 1)
+FROM DUAL
+WHERE NOT (OLD.class_id <=> NEW.class_id) OR NOT (OLD.a_score <=> NEW.a_score)
+   OR NOT (OLD.b1_input <=> NEW.b1_input) OR NOT (OLD.a_failed <=> NEW.a_failed)
+   OR NOT (OLD.academic_failed <=> NEW.academic_failed);
 
 -- 学年状态自动推进（事件调度器）：到开放时刻自动开启，过截止时刻自动转入审核，
 -- 状态机由数据库自己推进，应用层与人工只需负责建学年与公示两个端点。

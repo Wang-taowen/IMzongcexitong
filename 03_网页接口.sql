@@ -50,6 +50,22 @@ BEGIN
     WHERE year_id = p_year;
     COMMIT;
 END$$
+
+-- v14（G11）：事件调度器被关闭时的手工兜底。与事件 open_due_years 同口径，
+-- 只开放"已到 opens_at"的草稿学年，不提供提前开放能力（避免绕过时间锁）。
+CREATE PROCEDURE web_open_submissions(IN p_year VARCHAR(24))
+BEGIN
+    DECLARE v_status VARCHAR(16);
+    DECLARE v_opens, v_deadline DATETIME;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    START TRANSACTION;
+    CALL lock_assessment_year(p_year, v_status, v_opens, v_deadline);
+    IF v_status <> 'draft' OR UTC_TIMESTAMP() < v_opens THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有已到开放时刻的草稿学年可手工开放';
+    END IF;
+    UPDATE academic_year SET status = 'open' WHERE year_id = p_year;
+    COMMIT;
+END$$
 DELIMITER ;
 
 GRANT SELECT ON student_assessment.web_years TO 'sa_student', 'sa_reviewer', 'sa_analyst', 'sa_publisher';
@@ -57,4 +73,5 @@ GRANT SELECT ON student_assessment.project_submission_statistics TO 'sa_publishe
 GRANT EXECUTE ON PROCEDURE student_assessment.web_profile TO 'sa_student', 'sa_reviewer';
 GRANT EXECUTE ON PROCEDURE student_assessment.web_draft TO 'sa_student';
 GRANT EXECUTE ON PROCEDURE student_assessment.web_close_submissions TO 'sa_publisher';
+GRANT EXECUTE ON PROCEDURE student_assessment.web_open_submissions TO 'sa_publisher', 'sa_admin';
 

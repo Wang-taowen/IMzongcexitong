@@ -141,3 +141,18 @@ FROM rule_version_chain ORDER BY rule_id;
 SELECT * FROM evidence_duplicates;
 SELECT entity_type, entity_id, old_status, new_status, changed_by
 FROM status_change_log ORDER BY change_id DESC LIMIT 8;
+-- v14：公示完整性自检——在册学生与建档/豁免覆盖情况。
+-- 2026-2027 为开放学年，全员未建档且未豁免，公示时会被 publish_year 的完整性校验拦下；
+-- 若要试跑公示，请先录入 A/B1，或由管理员 CALL admin_exempt_student 登记不参评。
+SELECT s.student_id, s.student_name, s.grade_year,
+       (a.student_id IS NOT NULL) AS archived,
+       (e.student_id IS NOT NULL) AS exempted
+FROM student s
+LEFT JOIN student_year_assessment a ON a.student_id = s.student_id AND a.year_id = '2026-2027'
+LEFT JOIN assessment_exemption e ON e.student_id = s.student_id AND e.year_id = '2026-2027'
+ORDER BY s.student_id;
+
+-- v14：基础分变更日志（管理员更正经由 set_base_assessment 或约束用例触发后可见）。
+SELECT change_id, student_id, year_id, old_a_score, new_a_score,
+       old_b1_input, new_b1_input, operator_login, changed_at
+FROM base_score_change_log ORDER BY change_id DESC LIMIT 10;
