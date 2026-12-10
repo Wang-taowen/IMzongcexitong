@@ -9,6 +9,7 @@ import unittest
 
 from app import create_app
 from demo import demo_database
+from mysql import connector
 
 
 def csrf(client):
@@ -35,14 +36,14 @@ class AssessmentWorkflow(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="sa-test-", dir=parent) as directory:
             with demo_database(directory) as config:
                 app = create_app({**config, "TESTING": True})
-                self.exercise(app, Path(directory))
+                self.exercise(app, Path(directory), config)
 
             with demo_database(directory) as config:
                 student = login(create_app(config), "student")
                 result = student.get("/student/results?year=2026-2027")
                 self.assertIn("106.40", result.get_data(as_text=True))
 
-    def exercise(self, app, directory):
+    def exercise(self, app, directory, config):
         year = "2026-2027"
         student = login(app, "student")
         initial = login(app, "initial")
@@ -99,6 +100,21 @@ class AssessmentWorkflow(unittest.TestCase):
             self.assertIn("审核决定已保存", text(post(initial, f"/review/{item}", {"decision": "pass"})))
             self.assertIn("审核决定已保存", text(post(counselor, f"/review/{item}", {"decision": "pass"})))
             self.assertIn("审核决定已保存", text(post(final, f"/review/{item}", {"decision": "pass", "score": score})))
+
+        # v14：公示完整性守卫要求"在册学生要么建档、要么登记豁免"。
+        # 本演示只为 S001/S002 建了网页账号，S006-S010 无账号可录分，由管理员登记不参评豁免。
+        admin = connector.connect(host=config["MYSQL_HOST"], port=config["MYSQL_PORT"],
+                                  user="sa_demo_admin", password=secrets["admin"],
+                                  database="student_assessment", autocommit=True,
+                                  connection_timeout=5)
+        try:
+            with admin.cursor() as cur:
+                for sid in ("S006", "S007", "S008", "S009", "S010"):
+                    cur.callproc("admin_exempt_student", (year, sid, "演示：该年级本年度不参评"))
+                    for _ in cur.stored_results():
+                        pass
+        finally:
+            admin.close()
 
         self.assertIn("已结束该学年", text(post(publisher, "/publication/close", {"year": year, "confirm": "yes"})))
         self.assertIn("结果已公示", text(post(publisher, "/publication/publish", {"year": year, "confirm": "yes"})))

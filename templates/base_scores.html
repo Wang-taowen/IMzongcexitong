@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components.html' import blank, hidden %}
 {% block body %}
-<div class="page-heading"><h1>基础分录入</h1><p>基本素质 A（0-20）和学业成绩 B1 原始分由班级工作组录入；学生只申报 B2/C 加分项。</p></div>
+<div class="page-heading"><h1>基础分录入</h1><p>基本素质 A 和学业成绩 B1 原始分由班级工作组录入；学生只申报 B2/C 加分项。两项均按年级规则标注填写上限。</p></div>
 {% if year %}
 <div class="metrics">
   <div class="metric"><span class="metric-icon" aria-hidden="true">▤</span><div><small>学年</small><strong>{{ year.year_name }}</strong></div></div>
@@ -11,17 +11,17 @@
 <form method="post" action="{{ url_for('base_scores_save') }}">
   {{ hidden(csrf, year.year_id) }}
   <section class="panel">
-    <div class="section-head"><div><h2>本班学生</h2><p>A 满分 20；B1 按年级口径填原始值（24级平均绩点，25级加权平均分），系统换算并封顶 80。</p></div></div>
+    <div class="section-head"><div><h2>本班学生</h2><p>A 上限 {{ rows[0].a_cap }}；B1 按年级口径填原始值（24级平均绩点，25级加权平均分），填写上限见各行标注，系统换算并封顶。</p></div></div>
     <div class="table-scroll"><table>
-      <thead><tr><th>学号</th><th>姓名</th><th>年级</th><th>A（0-20）</th><th>B1 原始分</th><th>A 不合格</th><th>学业不合格</th></tr></thead>
+      <thead><tr><th>学号</th><th>姓名</th><th>年级</th><th>A（0-{{ rows[0].a_cap }}）</th><th>B1 原始分</th><th>A 不合格</th><th>学业不合格</th></tr></thead>
       <tbody>
       {% for row in rows %}
       <tr>
         <td>{{ row.student_id }}</td>
         <td><strong>{{ row.student_name }}</strong><br><small class="muted">{{ row.class_id }}</small></td>
         <td>{{ row.grade_year }}级</td>
-        <td><input name="a_{{ row.student_id }}" type="number" min="0" max="20" step=".01" value="{{ row.a_score if row.a_score is not none else '' }}" placeholder="0-20"></td>
-        <td><input name="b1_{{ row.student_id }}" type="number" min="0" step=".001" value="{{ row.b1_input if row.b1_input is not none else '' }}" placeholder="{{ row.b1_label }}"><br><small class="muted">{{ row.b1_label }}</small></td>
+        <td><input name="a_{{ row.student_id }}" type="number" min="0" max="{{ row.a_cap }}" step=".01" value="{{ row.a_score if row.a_score is not none else '' }}" placeholder="0-{{ row.a_cap }}"></td>
+        <td><input name="b1_{{ row.student_id }}" type="number" min="0" max="{{ row.b1_input_cap }}" step=".001" value="{{ row.b1_input if row.b1_input is not none else '' }}" placeholder="{{ row.b1_label }}（上限 {{ row.b1_input_cap }}）"><br><small class="muted">{{ row.b1_label }}，填写上限 {{ row.b1_input_cap }}</small></td>
         <td><input type="checkbox" name="a_failed_{{ row.student_id }}" value="yes" {{ 'checked' if row.a_failed }}></td>
         <td><input type="checkbox" name="academic_failed_{{ row.student_id }}" value="yes" {{ 'checked' if row.academic_failed }}></td>
       </tr>
