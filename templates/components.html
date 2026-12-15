@@ -2,6 +2,10 @@
 <span class="badge {{ status }}"><i aria-hidden="true"></i>{{ statuses.get(status, status) }}</span>
 {%- endmacro %}
 
+{% macro badge_grade(grade) -%}
+<span class="badge {{ 'gold' if grade == '优秀' else ('pass' if grade == '合格' else 'return') }}"><i aria-hidden="true"></i>{{ grade }}</span>
+{%- endmacro %}
+
 {% macro hidden(csrf, year=None) -%}
 <input type="hidden" name="csrf" value="{{ csrf }}">
 {% if year %}<input type="hidden" name="year" value="{{ year }}">{% endif %}
@@ -14,8 +18,8 @@
 {% macro project_stats(stats) %}
 {% if stats %}
 <div class="table-scroll"><table>
-  <thead><tr><th scope="col">测评项目</th><th scope="col">已申报</th><th scope="col">终审通过</th><th scope="col">已驳回</th></tr></thead>
-  <tbody>{% for row in stats %}<tr><td><strong>{{ row.project_name }}</strong></td><td>{{ row.submitted_items }}</td><td>{{ row.approved_items }}</td><td>{{ row.returned_items }}</td></tr>{% endfor %}</tbody>
+  <thead><tr><th scope="col">测评项目</th><th scope="col" class="num">已申报</th><th scope="col" class="num">终审通过</th><th scope="col" class="num">已驳回</th></tr></thead>
+  <tbody>{% for row in stats %}<tr><td><strong>{{ row.project_name }}</strong></td><td class="num">{{ row.submitted_items }}</td><td class="num">{{ row.approved_items }}</td><td class="num">{{ row.returned_items }}</td></tr>{% endfor %}</tbody>
 </table></div>
 {% else %}{{ blank('暂无项目统计', '有学生提交条目后，统计将在这里显示。') }}{% endif %}
 {% endmacro %}

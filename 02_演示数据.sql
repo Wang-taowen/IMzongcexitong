@@ -4,6 +4,8 @@
 -- 24级及以前 B1=平均绩点×20，25级及以后 B1=加权平均分×0.8；
 -- 优秀比例按年级 20%，结果只有优秀/合格/不合格（不合格学生不占优秀名额）。
 USE student_assessment;
+-- v15 R3：隔离级别统一在会话层设置一次（存储过程内不再设置）。
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET @demo_operator = SUBSTRING_INDEX(USER(), '@', 1);
 
 INSERT INTO class_group VALUES ('IM01','信息管理一班'), ('IM02','信息管理二班');
@@ -80,7 +82,7 @@ VALUES
 -- 两条 B2 加分演示：甲的论文、己的竞赛。
 UPDATE student SET login_name = @demo_operator WHERE student_id = 'S001';
 CALL save_form('2025-2026','甲的综测表');
-CALL save_item('2025-2026',NULL,101,'SCI 论文一篇，第一作者，已录用',2.4,'2026-03-01');
+CALL save_item('2025-2026',NULL,101,'SCI 论文一篇，第一作者，已录用',2.4,'2026-03-01','信息计量学前沿综述',FALSE);
 SET @s001_item = LAST_INSERT_ID();
 CALL add_evidence('2025-2026',@s001_item,'论文录用证明.txt',_binary 'Synthetic paper proof');
 CALL submit_form('2025-2026');
@@ -88,7 +90,7 @@ UPDATE student SET login_name = 'sa_demo_s001' WHERE student_id = 'S001';
 
 UPDATE student SET login_name = @demo_operator WHERE student_id = 'S006';
 CALL save_form('2025-2026','己的综测表');
-CALL save_item('2025-2026',NULL,204,'校级竞赛一等奖，团队3人',0.67,'2026-04-10');
+CALL save_item('2025-2026',NULL,204,'校级竞赛一等奖，团队3人',0.67,'2026-04-10',NULL,NULL);
 SET @s006_item = LAST_INSERT_ID();
 CALL add_evidence('2025-2026',@s006_item,'竞赛获奖证书.txt',_binary 'Synthetic award proof');
 CALL submit_form('2025-2026');

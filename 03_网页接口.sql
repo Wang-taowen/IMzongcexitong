@@ -1,5 +1,8 @@
 -- 给现有学生综测库安装网页所需的最小权限接口。
 USE student_assessment;
+-- v15 R3：隔离级别统一在会话层设置一次（存储过程内不再设置）。
+-- 网页后端在每次建连后自动执行同样语句；SQL 客户端用户在本会话开头执行一次即可。
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
 CREATE OR REPLACE VIEW web_years AS
 SELECT year_id, year_name, starts_on, ends_on, opens_at, deadline_at, status, published_at
@@ -23,7 +26,7 @@ BEGIN
     SELECT f.notes
     FROM application_form f JOIN student s USING (student_id)
     WHERE s.login_name = SUBSTRING_INDEX(USER(), '@', 1) AND f.year_id = p_year AND f.status = 'draft';
-    SELECT i.item_id, i.project_id, i.details, i.claimed_score, i.occurred_on
+    SELECT i.item_id, i.project_id, i.details, i.claimed_score, i.occurred_on, i.paper_title, i.is_corresponding
     FROM application_form f JOIN student s USING (student_id) JOIN application_item i USING (form_id)
     WHERE s.login_name = SUBSTRING_INDEX(USER(), '@', 1) AND f.year_id = p_year
       AND f.status = 'draft' AND i.status = 'draft'

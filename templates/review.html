@@ -8,11 +8,11 @@
   {% endfor %}
 </div>
 <section class="panel">
-  <div class="section-head"><div><h2>申报队列</h2><p>选择条目查看申报细节、证明材料和审核记录。</p></div></div>
-  <div class="tabs" aria-label="按状态筛选">{% for key, label in [('pending','待我审核'),('returned','已驳回'),('completed','终审通过'),('all','全部')] %}<a class="{{ 'selected' if selected == key }}" href="{{ url_for('review', year=year.year_id if year else None, filter=key) }}">{{ label }}</a>{% endfor %}</div>
+  <div class="section-head"><div><h2>申报队列</h2></div></div>
+  <div class="tabs" aria-label="按状态筛选">{% for key, label in [('pending','待我审核'),('returned','已驳回'),('completed','终审通过'),('all','全部')] %}<a class="{{ 'selected' if selected == key }}" href="{{ url_for('review', year=year.year_id if year else None, filter=key) }}">{{ label }}<span class="tab-count">{{ buckets[key]|length }}</span></a>{% endfor %}</div>
   {% if buckets[selected] %}
-  <div class="table-scroll"><table><thead><tr><th>条目 / 项目</th><th>学号</th><th>班级</th><th>提交时间</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{% for row in buckets[selected] %}<tr><td><strong>{{ row.project_name }}</strong><small>#{{ row.item_id }} · 第 {{ row.round_no }} 轮</small></td><td>{{ row.student_id }}</td><td>{{ row.class_id }}</td><td>{{ row.submitted_at | date_cn }}</td><td>{{ badge(row.status) }}</td><td><a class="text-link" href="{{ url_for('review_detail', item_id=row.item_id) }}">查看 <span aria-hidden="true">→</span></a></td></tr>{% endfor %}</tbody></table></div>
+  <div class="table-scroll"><table><thead><tr><th>条目 / 项目</th><th>学生</th><th>提交时间</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>{% for row in buckets[selected] %}<tr><td><strong>{{ row.project_name }}</strong><small>#{{ row.item_id }} · 第 {{ row.round_no }} 轮</small></td><td><strong>{{ row.student_id }}</strong><small>{{ row.class_id }}</small></td><td>{{ row.submitted_at | date_cn }}</td><td>{{ badge(row.status) }}</td><td><a class="text-link" href="{{ url_for('review_detail', item_id=row.item_id) }}">审核 <span aria-hidden="true">→</span></a></td></tr>{% endfor %}</tbody></table></div>
   {% else %}{{ blank('此筛选下没有记录', '可以切换状态或学年查看其他申报。') }}{% endif %}
 </section>
 {% endblock %}

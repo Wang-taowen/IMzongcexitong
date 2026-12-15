@@ -3,12 +3,24 @@
 {% block body %}
 <div class="page-heading"><h1>测评结果</h1><p>{{ year.year_name if year else '暂无测评学年' }}{% if result %} · 公示于 {{ result.generated_at | date_cn }}{% endif %}</p></div>
 {% if result %}
-<section class="hero result-hero"><div class="hero-copy"><p class="hero-label">综合素质测评总分</p><div class="score">{{ result.total_score|number }} <span>/ 100+</span></div><p>{{ result.grade }} · 年级第 {{ result.rank_no }} 名</p></div><div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><span>+</span></div></section>
+<section class="hero result-hero">
+  <div class="hero-copy">
+    <p class="hero-label">综合素质测评总分</p>
+    <div class="score">{{ result.total_score|number }} <span>/ 100+</span></div>
+    <p>{{ result.grade }} · 年级第 {{ result.rank_no }} 名</p>
+  </div>
+  <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><span>+</span></div>
+</section>
 <section class="panel after-hero">
-  <div class="section-head"><div><h2>分项得分</h2><p>总分 = 基本素质 A + 学业成绩 B1 + 学术科研 B2 + 实践能力 C。</p></div>{{ badge('published') }}</div>
-  <div class="table-scroll"><table><thead><tr><th>分项</th><th>得分</th></tr></thead><tbody>
-  {% for row in scores %}<tr><td><strong>{{ row.component_name }}</strong></td><td>{{ row.score|number }}</td></tr>{% endfor %}
-  </tbody></table></div>
+  <div class="section-head"><div><h2>分项得分</h2></div>{{ badge('published') }}</div>
+  <div class="composition">
+    <div class="bar-track composition-track" aria-hidden="true">{% for row in scores %}<span class="bar-fill seg {{ row.component|lower }}" data-width="{{ (row.score / result.total_score * 100) | round(2) if result.total_score else 0 }}"></span>{% endfor %}</div>
+    <ul class="composition-legend">
+      {% for row in scores %}
+      <li><span class="legend-dot {{ row.component|lower }}" aria-hidden="true"></span><div><strong>{{ row.component }} {{ row.component_name }}</strong><small>{{ '满分 20' if row.component == 'A' else ('满分 80' if row.component == 'B1' else '加分项') }}</small></div><span class="bar-value">{{ row.score|number }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
 </section>
 {% else %}
 <section class="panel">{{ blank('本学年暂无个人结果', '结果公示后，可在这里查看总分、分项得分与排名。') }}{% if year %}<div class="panel-footer"><a class="button secondary" href="{{ url_for('student_workspace', year=year.year_id) }}">查看申报进度 →</a></div>{% endif %}</section>

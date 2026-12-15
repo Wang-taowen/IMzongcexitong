@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'components.html' import blank, project_stats %}
+{% from 'components.html' import badge_grade, blank, project_stats %}
 {% block body %}
 <div class="page-heading"><h1>测评统计</h1><p>按学年查看班级成绩分布、排名和项目申报情况。</p></div>
 {% if year %}
@@ -11,15 +11,27 @@
 <div class="side-stack">
   <section class="panel">
     <div class="section-head">
-      <div><h2>公示排名</h2><p>按全学年总分排名，同分并列。</p></div>
+      <div><h2>公示排名</h2></div>
       {% if classes %}<form method="get" class="year-picker in-panel"><input type="hidden" name="year" value="{{ year.year_id }}"><label for="class_id">班级</label><select id="class_id" name="class_id" data-submit-on-change><option value="">全部班级</option>{% for id, name in classes.items() %}<option value="{{ id }}" {{ 'selected' if id == class_id }}>{{ name }}</option>{% endfor %}</select><noscript><button class="quiet">筛选</button></noscript></form>{% endif %}
     </div>
-    {% if ranking %}<div class="table-scroll"><table><thead><tr><th>年级内名次</th><th>结果编号</th><th>年级</th><th>班级</th><th>总分</th><th>等级</th></tr></thead><tbody>{% for row in ranking %}<tr><td><strong>{{ row.rank_no }}</strong></td><td>#{{ row.result_id }}</td><td>{{ row.grade_year }}级</td><td>{{ classes.get(row.class_id, row.class_id) }}</td><td>{{ row.total_score|number }}</td><td>{{ row.grade }}</td></tr>{% endfor %}</tbody></table></div>{% else %}{{ blank('暂无公示结果', '可切换学年或班级查看。') }}{% endif %}
+    {% if ranking %}<div class="table-scroll"><table><thead><tr><th>年级内名次</th><th>结果编号</th><th>年级</th><th>班级</th><th class="num">总分</th><th>等级</th></tr></thead><tbody>{% for row in ranking %}<tr><td><span class="rank-chip {{ 'top' if row.rank_no <= 3 }}">{{ row.rank_no }}</span></td><td>#{{ row.result_id }}</td><td>{{ row.grade_year }}级</td><td>{{ classes.get(row.class_id, row.class_id) }}</td><td class="num"><strong>{{ row.total_score|number }}</strong></td><td>{{ badge_grade(row.grade) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}{{ blank('暂无公示结果', '可切换学年或班级查看。') }}{% endif %}
   </section>
-  <section class="panel"><div class="section-head"><h2>班级成绩分布</h2></div>
-    {% if distribution %}<div class="table-scroll"><table><thead><tr><th>班级</th><th>等级</th><th>人数</th><th>最低分</th><th>最高分</th><th>平均分</th></tr></thead><tbody>{% for row in distribution %}<tr><td>{{ row.class_name }}</td><td>{{ row.grade }}</td><td>{{ row.student_count }}</td><td>{{ row.minimum_score|number }}</td><td>{{ row.maximum_score|number }}</td><td>{{ row.average_score|number }}</td></tr>{% endfor %}</tbody></table></div>{% else %}{{ blank('暂无班级成绩分布', '成绩公示后自动生成。') }}{% endif %}
+  {% if distribution %}
+  {% set overall = distribution | sum(attribute='student_count') %}
+  <section class="panel">
+    <div class="section-head"><div><h2>等级构成</h2></div><span class="tag">共 {{ overall }} 人</span></div>
+    <div class="dist-bars">
+      {% for group in distribution | groupby('grade') %}
+      {% set count = group.list | sum(attribute='student_count') %}
+      <div class="dist-row"><span><strong>{{ group.grouper }}</strong></span><div class="bar-track"><span class="bar-fill {{ 'fail' if group.grouper == '不合格' else ('pass' if group.grouper == '合格' else 'gold') }}" data-width="{{ (count / overall * 100) | round(2) if overall else 0 }}"></span></div><span class="bar-value">{{ count }} <small>人</small></span></div>
+      {% endfor %}
+    </div>
   </section>
-  <section class="panel"><div class="section-head"><h2>学年项目统计</h2></div>{{ project_stats(stats) }}</section>
+  {% endif %}
+  <section class="panel"><div class="section-head"><div><h2>班级成绩分布</h2></div></div>
+    {% if distribution %}<div class="table-scroll"><table><thead><tr><th>班级</th><th>等级</th><th class="num">人数</th><th class="num">最低分</th><th class="num">最高分</th><th class="num">平均分</th></tr></thead><tbody>{% for row in distribution %}<tr><td>{{ row.class_name }}</td><td>{{ badge_grade(row.grade) }}</td><td class="num">{{ row.student_count }}</td><td class="num">{{ row.minimum_score|number }}</td><td class="num">{{ row.maximum_score|number }}</td><td class="num">{{ row.average_score|number }}</td></tr>{% endfor %}</tbody></table></div>{% else %}{{ blank('暂无班级成绩分布', '成绩公示后自动生成。') }}{% endif %}
+  </section>
+  <section class="panel"><div class="section-head"><div><h2>学年项目统计</h2></div></div>{{ project_stats(stats) }}</section>
 </div>
 {% else %}<section class="panel">{{ blank('暂无测评学年', '启用测评学年后可查看统计。') }}</section>{% endif %}
 {% endblock %}

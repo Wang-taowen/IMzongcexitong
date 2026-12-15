@@ -76,15 +76,20 @@ class AssessmentWorkflow(unittest.TestCase):
 
         self.assertIn("已保存填报表", text(post(student, "/student/action/form", {"year": year, "notes": "真实口径填报"})))
 
-        def save(project, detail, score):
-            response = post(student, "/student/action/item", {
+        def save(project, detail, score, paper_title=None, is_corresponding=None):
+            data = {
                 "year": year, "project_id": project, "claimed_score": score,
                 "details": detail, "occurred_on": "2026-10-10",
-            })
+            }
+            if paper_title is not None:
+                data["paper_title"] = paper_title
+                data["is_corresponding"] = "1" if is_corresponding else "0"
+            response = post(student, "/student/action/item", data)
             self.assertIn("条目已保存", text(response))
             return int(re.search(r"[?&]edit=(\d+)", response.request.url)[1])
 
-        paper = save(101, "JCR 一区论文，第一作者", "2.4")
+        paper = save(101, "JCR 一区论文，第一作者", "2.4",
+                     paper_title="信息计量学前沿综述", is_corresponding=False)
         book = save(102, "学术专著，第一作者", "5")
         project = save(103, "独立完成校级课题", "3")
         for item, name in ((paper, "论文证明.txt"), (book, "著作证明.txt"), (project, "课题证明.txt")):

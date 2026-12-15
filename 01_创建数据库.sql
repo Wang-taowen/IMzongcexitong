@@ -125,6 +125,23 @@
 --     公示后改班级快照必须让 verify_publication 显示 intact=0（与已覆盖的 grade_year 同口径）。
 --   C3 component_score 补 BEFORE UPDATE 封顶触发器：原 INSERT-only 触发器拦不住
 --     公示后直接 UPDATE 改 A/B1 分数绕过规则满分，UPDATE 同样按该生该年规则校验。
+-- 评审意见整改 v15（2026-12-15，按课堂评审意见逐条整改）：
+--   R1 审计外键与声明矛盾：privacy_access_log 去掉 reviewer_id/item_id/evidence_id 三个外键，
+--     改为普通索引——与"审计表不设外键，任何情况下日志都能写入成功"的设计声明一致；
+--     被审计对象被物理删除后日志仍可写入、历史仍可追溯。
+--   R2 快照外码描述含糊：submission_snapshot_item 的 item_id/project_id 明确为快照字段，
+--     故意不设外键（快照须独立于当前申报行保留），仅 submission_id 是真实外键。
+--   R3 隔离级别设置位置：删除全部存储过程开头的 SET TRANSACTION ISOLATION LEVEL READ COMMITTED
+--     （过程在已开启事务的上下文中被调用时该语句会报错），统一改在会话/连接层设置一次：
+--     网页后端在每次建连后执行 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED；
+--     SQL 客户端用户在会话开头自行设置一次（见 02/03 脚本开头与使用说明）。
+--   R4 类型收紧：assessment_project.category 由 VARCHAR(80) 生成列改为 ENUM('学术科研','实践能力')
+--     生成列；component 改为 CHAR(2) 生成列 + CHECK，杜绝拼写漂移。
+--   R5 通讯作者硬约束：application_item 新增结构化字段 paper_title/is_corresponding（仅论文项目），
+--     虚拟生成列 corresponding_slot + 唯一索引实现"同一篇论文最多一名通讯作者"（借鉴第5组做法）；
+--     条目撤销后名额自动释放；触发器强制论文项目必填论文题目、非论文项目两字段必须为空。
+--   R6 部署可复现：新增 04_部署账号.sql，完整给出演示账号的 CREATE USER / GRANT / SET DEFAULT ROLE
+--     语句，过程依赖的 SUBSTRING_INDEX(USER(),'@',1) 登录身份与账号命名一一对应、可复现。
 CREATE DATABASE student_assessment CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE student_assessment;
 
@@ -181,13 +198,15 @@ CREATE TABLE assessment_project (
     -- component 由 rule_key 函数决定（rule_key→component 严格 1:1），属传递依赖。
     -- 改为 VIRTUAL 生成列：值由 rule_key 派生、不落盘，消除冗余以符合 3NF；
     -- 仍可查询并建索引（同 evidence.sha256 口径），上层 SQL 与网页无需改动。
-    component VARCHAR(2) GENERATED ALWAYS AS
+    -- v15 R4：CHAR(2) + CHECK 收紧取值，杜绝拼写漂移。
+    component CHAR(2) GENERATED ALWAYS AS
         (CASE WHEN rule_key IN ('social_work','volunteer','practice') THEN 'C' ELSE 'B2' END) VIRTUAL
         COMMENT '学术科研B2 / 实践能力C（由 rule_key 派生）',
     project_name VARCHAR(100) NOT NULL,
     -- category 是 component 的中文名（B2→学术科研，C→实践能力），由 rule_key 函数决定（rule_key→component→category），
     -- 属传递依赖。改为 VIRTUAL 生成列（与 component 同口径：派生不落盘、仍可查询），消除冗余以符合 3NF。
-    category VARCHAR(80) GENERATED ALWAYS AS
+    -- v15 R4：由 VARCHAR(80) 改为 ENUM，中文派生值只能取两个合法枚举之一。
+    category ENUM('学术科研','实践能力') GENERATED ALWAYS AS
         (CASE WHEN rule_key IN ('social_work','volunteer','practice') THEN '实践能力' ELSE '学术科研' END) VIRTUAL
         COMMENT '学术科研/实践能力（由 rule_key 派生）',
     score_cap DECIMAL(6,2) NOT NULL COMMENT '单项上限',
@@ -201,6 +220,7 @@ CREATE TABLE assessment_project (
     -- 已定义映射的 8 个键内；未列入的键会被 CASE ELSE 静默归为 B2/学术科研。
     CHECK (rule_key IN ('paper','book','project','competition','ip',
                         'social_work','volunteer','practice')),
+    CHECK (component IN ('B2','C')),
     UNIQUE (rule_id, project_name),
     KEY (rule_id, component),
     FOREIGN KEY (rule_id) REFERENCES assessment_rule(rule_id)
@@ -269,14 +289,18 @@ CREATE TABLE submission_log (
 ) COMMENT='提交记录（条目快照见 submission_snapshot_item）';
 
 -- 提交时的条目快照：每次提交的每个条目一行，仅由 submit_form 写入，此后不可修改。
--- 不设 item_id 外键：快照必须独立于当前申报行保留（历史可追溯）。
+-- 外码口径（v15 R2 明确标注）：仅 submission_id 是真实外键（→ submission_log）。
+-- item_id、project_id 为快照字段，故意不设外键：快照必须独立于当前申报行保留，
+-- 即使条目或项目日后被删除/修改，历史提交内容仍可追溯。
 CREATE TABLE submission_snapshot_item (
     submission_id BIGINT UNSIGNED NOT NULL,
-    item_id BIGINT UNSIGNED NOT NULL,
-    project_id INT UNSIGNED NOT NULL,
+    item_id BIGINT UNSIGNED NOT NULL COMMENT '快照字段，故意不设 FK',
+    project_id INT UNSIGNED NOT NULL COMMENT '快照字段，故意不设 FK',
     details TEXT NOT NULL,
     claimed_score DECIMAL(10,2) NOT NULL,
     occurred_on DATE NOT NULL,
+    paper_title VARCHAR(255) NULL COMMENT '快照字段：论文题目（仅论文项目）',
+    is_corresponding BOOLEAN NULL COMMENT '快照字段：是否通讯作者（仅论文项目）',
     PRIMARY KEY (submission_id, item_id),
     FOREIGN KEY (submission_id) REFERENCES submission_log(submission_id)
 ) COMMENT='提交时的条目快照';
@@ -288,12 +312,24 @@ CREATE TABLE application_item (
     details TEXT NOT NULL,
     claimed_score DECIMAL(10,2) NOT NULL,
     occurred_on DATE NOT NULL,
+    -- v15 R5：论文结构化字段。仅 rule_key='paper' 的项目使用（触发器强制），
+    -- 其余项目两列必须为 NULL。paper_title 为论文唯一标识（同题视为同一篇）。
+    paper_title VARCHAR(255) NULL COMMENT '论文题目（仅论文项目，同题视为同一篇）',
+    is_corresponding BOOLEAN NULL COMMENT '是否通讯作者（仅论文项目）',
+    -- 同一篇论文最多一名通讯作者：通讯作者且未撤销时占据论文题目名额，
+    -- 唯一索引拒绝第二名；撤销（withdrawn）后生成列变 NULL，名额自动释放。
+    corresponding_slot VARCHAR(255) GENERATED ALWAYS AS
+        (IF(is_corresponding AND status <> 'withdrawn', paper_title, NULL)) VIRTUAL
+        COMMENT '通讯作者占位（派生不落盘）：非通讯或已撤销为 NULL',
     status ENUM('draft','initial_pending','counselor_pending','final_pending',
                 'returned','approved','withdrawn') NOT NULL DEFAULT 'draft',
     final_score DECIMAL(10,2) NULL,
     CHECK (claimed_score >= 0 AND (final_score IS NULL OR final_score >= 0)),
+    CHECK (is_corresponding IS NULL OR is_corresponding IN (0,1)),
+    CHECK (paper_title IS NULL OR CHAR_LENGTH(TRIM(paper_title)) > 0),
     KEY (form_id, status),
     KEY (project_id, status),
+    UNIQUE KEY uq_one_corresponding (corresponding_slot),
     FOREIGN KEY (form_id) REFERENCES application_form(form_id),
     FOREIGN KEY (project_id) REFERENCES assessment_project(project_id)
 ) COMMENT='填报内容';
@@ -353,6 +389,8 @@ CREATE TABLE review_snapshot_item (
     details TEXT NOT NULL,
     claimed_score DECIMAL(10,2) NOT NULL,
     occurred_on DATE NOT NULL,
+    paper_title VARCHAR(255) NULL COMMENT '快照字段：论文题目（仅论文项目）',
+    is_corresponding BOOLEAN NULL COMMENT '快照字段：是否通讯作者（仅论文项目）',
     FOREIGN KEY (review_id) REFERENCES review_record(review_id)
 ) COMMENT='审核时的申报快照';
 
@@ -413,6 +451,7 @@ CREATE TABLE ai_review (
     subtype VARCHAR(40) NULL,
     author_rank SMALLINT UNSIGNED NULL,
     author_count SMALLINT UNSIGNED NULL,
+    corresponding_author BOOLEAN NULL COMMENT '是否通讯作者（论文用，v15 R5）',
     team_size SMALLINT UNSIGNED NULL,
     award_level VARCHAR(20) NULL,
     award_rank VARCHAR(20) NULL,
@@ -441,6 +480,10 @@ CREATE TABLE publication_batch (
     FOREIGN KEY (year_id) REFERENCES academic_year(year_id)
 ) COMMENT='公示批次校验码';
 
+-- 成功读取申报详情或附件的访问日志。
+-- v15 R1：与其他审计表同口径，故意不设外键——审计写入绝不因目标对象不存在而失败，
+-- 被审计对象被物理删除后日志仍可写入、历史仍可追溯；reviewer_id/item_id/evidence_id
+-- 仅为普通索引字段（保留查询性能），不构成参照完整性约束。
 CREATE TABLE privacy_access_log (
     access_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     reviewer_id INT UNSIGNED NOT NULL,
@@ -448,9 +491,8 @@ CREATE TABLE privacy_access_log (
     evidence_id BIGINT UNSIGNED NULL,
     accessed_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     KEY (reviewer_id, accessed_at),
-    FOREIGN KEY (reviewer_id) REFERENCES reviewer(reviewer_id),
-    FOREIGN KEY (item_id) REFERENCES application_item(item_id),
-    FOREIGN KEY (evidence_id) REFERENCES evidence(evidence_id)
+    KEY (item_id),
+    KEY (evidence_id)
 ) COMMENT='成功读取申报详情或附件的访问日志';
 
 -- 越权访问尝试日志：失败也留痕。故意不设外键——审计写入绝不能因目标不存在而失败。
@@ -595,7 +637,6 @@ BEGIN
     DECLARE v_form BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL THEN
@@ -624,7 +665,6 @@ BEGIN
     DECLARE v_form BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'submitted' THEN
@@ -638,15 +678,16 @@ END$$
 
 CREATE PROCEDURE save_item(
     IN p_year VARCHAR(24), IN p_item BIGINT UNSIGNED, IN p_project INT UNSIGNED,
-    IN p_details TEXT, IN p_claim DECIMAL(10,2), IN p_date DATE
+    IN p_details TEXT, IN p_claim DECIMAL(10,2), IN p_date DATE,
+    IN p_paper_title VARCHAR(255), IN p_is_corresponding BOOLEAN
 )
 BEGIN
     DECLARE v_student VARCHAR(24);
     DECLARE v_rule INT UNSIGNED;
     DECLARE v_form, v_item BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
+    DECLARE v_rule_key VARCHAR(32);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'draft' THEN
@@ -658,12 +699,26 @@ BEGIN
        ) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '细节、申报分值或发生日期无效';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM assessment_project WHERE project_id = p_project AND rule_id = v_rule) THEN
+    SELECT rule_key INTO v_rule_key FROM assessment_project
+    WHERE project_id = p_project AND rule_id = v_rule;
+    IF v_rule_key IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '项目不属于本学年规则';
     END IF;
+    -- v15 R5：论文项目必填结构化论文题目与作者身份；非论文项目两字段必须为空。
+    IF v_rule_key = 'paper' THEN
+        IF p_paper_title IS NULL OR CHAR_LENGTH(TRIM(p_paper_title)) = 0
+           OR p_is_corresponding IS NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '论文项目须填写论文题目并选择是否通讯作者';
+        END IF;
+        SET p_paper_title = TRIM(p_paper_title);
+    ELSE
+        IF p_paper_title IS NOT NULL OR p_is_corresponding IS NOT NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '非论文项目不接受论文题目/通讯作者字段';
+        END IF;
+    END IF;
     IF p_item IS NULL THEN
-        INSERT INTO application_item(form_id, project_id, details, claimed_score, occurred_on)
-        VALUES(v_form, p_project, p_details, p_claim, p_date);
+        INSERT INTO application_item(form_id, project_id, details, claimed_score, occurred_on, paper_title, is_corresponding)
+        VALUES(v_form, p_project, p_details, p_claim, p_date, p_paper_title, p_is_corresponding);
         SET v_item = LAST_INSERT_ID();
     ELSE
         IF NOT EXISTS (SELECT 1 FROM application_item
@@ -671,7 +726,8 @@ BEGIN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '条目不在本人当前草稿内';
         END IF;
         UPDATE application_item
-        SET project_id = p_project, details = p_details, claimed_score = p_claim, occurred_on = p_date
+        SET project_id = p_project, details = p_details, claimed_score = p_claim, occurred_on = p_date,
+            paper_title = p_paper_title, is_corresponding = p_is_corresponding
         WHERE item_id = p_item;
         SET v_item = p_item;
     END IF;
@@ -687,7 +743,6 @@ BEGIN
     DECLARE v_form BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'draft' OR NOT EXISTS (
@@ -710,7 +765,6 @@ BEGIN
     DECLARE v_form, v_evidence BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'draft' OR NOT EXISTS (
@@ -737,7 +791,6 @@ BEGIN
     DECLARE v_form BIGINT UNSIGNED;
     DECLARE v_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'draft' OR NOT EXISTS (
@@ -759,7 +812,6 @@ BEGIN
     DECLARE v_status VARCHAR(16);
     DECLARE v_submission BIGINT UNSIGNED;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_student_form(p_year, v_student, v_rule, v_form, v_status);
     IF v_form IS NULL OR v_status <> 'draft' THEN
@@ -779,8 +831,8 @@ BEGIN
     INSERT INTO submission_log(form_id, round_no, submitted_at)
     SELECT form_id, round_no, submitted_at FROM application_form WHERE form_id = v_form;
     SET v_submission = LAST_INSERT_ID();
-    INSERT INTO submission_snapshot_item(submission_id, item_id, project_id, details, claimed_score, occurred_on)
-    SELECT v_submission, item_id, project_id, details, claimed_score, occurred_on
+    INSERT INTO submission_snapshot_item(submission_id, item_id, project_id, details, claimed_score, occurred_on, paper_title, is_corresponding)
+    SELECT v_submission, item_id, project_id, details, claimed_score, occurred_on, paper_title, is_corresponding
     FROM application_item WHERE form_id = v_form AND status = 'initial_pending';
     COMMIT;
 END$$
@@ -843,7 +895,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     IF v_year_status NOT IN ('open','review') OR v_item_status <> CONCAT(v_stage, '_pending') THEN
@@ -894,8 +945,8 @@ BEGIN
         SET ar.status = IF(ar.suggested_score = p_final_score, 'accepted', 'overridden'),
             ar.review_id = v_review, ar.decided_at = UTC_TIMESTAMP(6);
     END IF;
-    INSERT INTO review_snapshot_item(review_id, project_id, details, claimed_score, occurred_on)
-    SELECT v_review, project_id, details, claimed_score, occurred_on
+    INSERT INTO review_snapshot_item(review_id, project_id, details, claimed_score, occurred_on, paper_title, is_corresponding)
+    SELECT v_review, project_id, details, claimed_score, occurred_on, paper_title, is_corresponding
     FROM application_item WHERE item_id = p_item;
     INSERT INTO review_snapshot_evidence(review_id, evidence_id)
     SELECT v_review, evidence_id FROM evidence WHERE item_id = p_item AND active;
@@ -924,12 +975,12 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
-    SELECT i.item_id, f.year_id, f.student_id, s.student_name, f.notes, p.project_name,
-           i.details, i.claimed_score, i.occurred_on, i.status, f.round_no, i.final_score
+    SELECT i.item_id, f.year_id, f.student_id, s.student_name, f.notes, p.project_name, p.rule_key,
+           i.details, i.claimed_score, i.occurred_on, i.status, f.round_no, i.final_score,
+           i.paper_title, i.is_corresponding
     FROM application_item i JOIN application_form f USING (form_id)
     JOIN student s USING (student_id) JOIN assessment_project p USING (project_id)
     WHERE i.item_id = p_item;
@@ -961,7 +1012,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT item_id INTO v_item FROM evidence WHERE evidence_id = p_evidence;
     CALL lock_review_item(v_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
@@ -999,7 +1049,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
@@ -1032,7 +1081,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
@@ -1050,6 +1098,12 @@ BEGIN
         CAST(si.occurred_on AS CHAR) AS occurred_then,
         CAST(i.occurred_on AS CHAR) AS occurred_now,
         si.occurred_on <> i.occurred_on AS occurred_changed,
+        si.paper_title AS paper_then,
+        i.paper_title AS paper_now,
+        NOT (si.paper_title <=> i.paper_title) AS paper_changed,
+        si.is_corresponding AS corresponding_then,
+        i.is_corresponding AS corresponding_now,
+        NOT (si.is_corresponding <=> i.is_corresponding) AS corresponding_changed,
         (SELECT COUNT(*) FROM review_snapshot_evidence se WHERE se.review_id = rr.review_id) AS evidence_count_then,
         (SELECT COUNT(*) FROM evidence e WHERE e.item_id = i.item_id AND e.active) AS evidence_count_now
     FROM review_record rr
@@ -1109,7 +1163,7 @@ BEGIN
     SELECT f.form_id, f.status, f.round_no, f.submitted_at, f.modified_at
     FROM student s JOIN application_form f USING (student_id)
     WHERE s.login_name = SUBSTRING_INDEX(USER(), '@', 1) AND f.year_id = p_year;
-    SELECT i.item_id, i.project_id, i.status, i.final_score,
+    SELECT i.item_id, i.project_id, i.status, i.final_score, i.paper_title, i.is_corresponding,
            r.round_no AS returned_in_round, r.opinion AS return_reason
     FROM student s JOIN application_form f USING (student_id)
     JOIN application_item i USING (form_id)
@@ -1165,7 +1219,6 @@ BEGIN
     DECLARE v_year_status VARCHAR(16);
     DECLARE v_admin INT DEFAULT 0;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT class_id, grade_year INTO v_class, v_grade
     FROM student WHERE student_id = p_student;
@@ -1308,7 +1361,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
@@ -1316,6 +1368,7 @@ BEGIN
     SELECT i.item_id, f.year_id, f.student_id, s.student_name, sya.class_id,
            p.project_id, p.project_name, p.component, p.rule_key, p.score_cap, p.total_cap,
            i.details, i.claimed_score, i.occurred_on, i.status, i.final_score, f.round_no,
+           i.paper_title, i.is_corresponding,
            (SELECT GROUP_CONCAT(e.file_name ORDER BY e.evidence_id SEPARATOR '、')
             FROM evidence e WHERE e.item_id = i.item_id AND e.active) AS evidence_names,
            ar.cohort, ar.b1_formula
@@ -1344,12 +1397,11 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
     SELECT ai_review_id, source, model, prompt_version, rule_key, subtype,
-           author_rank, author_count, team_size, award_level, award_rank, hours,
+           author_rank, author_count, corresponding_author, team_size, award_level, award_rank, hours,
            suggested_score, confidence, rationale, status, created_at, decided_at
     FROM ai_review WHERE item_id = p_item ORDER BY ai_review_id DESC LIMIT 1;
     COMMIT;
@@ -1359,6 +1411,7 @@ CREATE PROCEDURE web_save_ai_draft(
     IN p_item BIGINT UNSIGNED, IN p_source VARCHAR(8), IN p_model VARCHAR(40),
     IN p_prompt_version VARCHAR(20), IN p_rule_key VARCHAR(32), IN p_subtype VARCHAR(40),
     IN p_author_rank SMALLINT UNSIGNED, IN p_author_count SMALLINT UNSIGNED,
+    IN p_corresponding BOOLEAN,
     IN p_team_size SMALLINT UNSIGNED, IN p_award_level VARCHAR(20), IN p_award_rank VARCHAR(20),
     IN p_hours DECIMAL(6,1), IN p_score DECIMAL(6,2), IN p_confidence DECIMAL(4,3),
     IN p_rationale TEXT, IN p_raw TEXT
@@ -1378,7 +1431,6 @@ BEGIN
         END IF;
         RESIGNAL;
     END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
@@ -1391,10 +1443,10 @@ BEGIN
     SET p_score = GREATEST(0, LEAST(COALESCE(p_score, 0), v_cap));
     SET p_confidence = GREATEST(0, LEAST(COALESCE(p_confidence, 0), 1));
     INSERT INTO ai_review(item_id, source, model, prompt_version, rule_key, subtype,
-                          author_rank, author_count, team_size, award_level, award_rank, hours,
+                          author_rank, author_count, corresponding_author, team_size, award_level, award_rank, hours,
                           suggested_score, confidence, rationale, response_raw)
     VALUES (p_item, p_source, p_model, p_prompt_version, p_rule_key, p_subtype,
-            p_author_rank, p_author_count, p_team_size, p_award_level, p_award_rank, p_hours,
+            p_author_rank, p_author_count, p_corresponding, p_team_size, p_award_level, p_award_rank, p_hours,
             p_score, p_confidence, COALESCE(p_rationale, ''), p_raw);
     SELECT LAST_INSERT_ID() AS ai_review_id, p_score AS suggested_score;
     COMMIT;
@@ -1468,7 +1520,6 @@ BEGIN
     DECLARE v_batch DATETIME(6);
     DECLARE v_checksum CHAR(64);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_assessment_year(p_year, v_status, v_opens, v_deadline);
     IF v_status NOT IN ('open','review') OR UTC_TIMESTAMP() < v_deadline THEN
@@ -1566,7 +1617,6 @@ BEGIN
     DECLARE v_form BIGINT UNSIGNED DEFAULT NULL;
     DECLARE v_form_status VARCHAR(16);
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     CALL lock_assessment_year(p_year, v_status, v_opens, v_deadline);
     IF v_status IN ('draft','published') THEN
@@ -1621,7 +1671,6 @@ BEGIN
     IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写豁免原因';
     END IF;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT status INTO v_status FROM academic_year WHERE year_id = p_year FOR UPDATE;
     IF v_status IS NULL THEN
@@ -1666,7 +1715,6 @@ BEGIN
     IF v_admin = 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅管理员可撤销不参评豁免';
     END IF;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT status INTO v_status FROM academic_year WHERE year_id = p_year FOR UPDATE;
     IF v_status IS NULL THEN
@@ -1715,7 +1763,6 @@ BEGIN
     IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写恢复原因';
     END IF;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT f.year_id, i.status INTO v_year, v_status
     FROM application_item i JOIN application_form f USING (form_id)
@@ -1778,7 +1825,6 @@ BEGIN
     IF p_reason IS NULL OR CHAR_LENGTH(TRIM(p_reason)) = 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写更正原因';
     END IF;
-    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
     SELECT f.form_id, f.year_id, i.status, i.claimed_score, i.final_score, i.project_id
       INTO v_form, v_year, v_item_status, v_claim, v_old, v_project
@@ -2194,6 +2240,15 @@ BEGIN
                             WHERE project_id = NEW.project_id) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '申报分不能超过单项封顶分';
     END IF;
+    -- v15 R5：论文项目结构化字段口径（与 save_item 一致，防绕过过程直接写表）。
+    IF (SELECT rule_key FROM assessment_project WHERE project_id = NEW.project_id) = 'paper' THEN
+        IF NEW.paper_title IS NULL OR CHAR_LENGTH(TRIM(NEW.paper_title)) = 0 OR NEW.is_corresponding IS NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '论文项目须填写论文题目并选择是否通讯作者';
+        END IF;
+        SET NEW.paper_title = TRIM(NEW.paper_title);
+    ELSEIF NEW.paper_title IS NOT NULL OR NEW.is_corresponding IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '非论文项目不接受论文题目/通讯作者字段';
+    END IF;
     IF NEW.status <> 'withdrawn' AND EXISTS (
         SELECT 1 FROM assessment_project p
         WHERE p.project_id = NEW.project_id AND p.max_items IS NOT NULL
@@ -2218,6 +2273,15 @@ BEGIN
     IF NEW.claimed_score > (SELECT score_cap FROM assessment_project
                             WHERE project_id = NEW.project_id) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '申报分不能超过单项封顶分';
+    END IF;
+    -- v15 R5：论文项目结构化字段口径（与 save_item 一致，防绕过过程直接写表）。
+    IF (SELECT rule_key FROM assessment_project WHERE project_id = NEW.project_id) = 'paper' THEN
+        IF NEW.paper_title IS NULL OR CHAR_LENGTH(TRIM(NEW.paper_title)) = 0 OR NEW.is_corresponding IS NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '论文项目须填写论文题目并选择是否通讯作者';
+        END IF;
+        SET NEW.paper_title = TRIM(NEW.paper_title);
+    ELSEIF NEW.paper_title IS NOT NULL OR NEW.is_corresponding IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '非论文项目不接受论文题目/通讯作者字段';
     END IF;
     IF NEW.status <> 'withdrawn' AND EXISTS (
         SELECT 1 FROM assessment_project p

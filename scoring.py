@@ -253,6 +253,8 @@ def _context_payload(context: dict) -> dict:
         "item_cap": _number(context.get("score_cap")),
         "claimed_score": _number(context.get("claimed_score")),
         "details": context.get("details"),
+        "paper_title": context.get("paper_title"),
+        "is_corresponding": context.get("is_corresponding"),
         "occurred_on": str(context.get("occurred_on") or ""),
         "evidence": context.get("evidence_names") or "",
         "student_grade": context.get("cohort"),
@@ -297,6 +299,9 @@ def generate(context: dict) -> dict:
         "category": _category(data.get("category")) or None,
         "hours": _number(data.get("hours")),
     }
+    # v15 R5：学生申报的结构化"是否通讯作者"优先于 AI 从自由文本的推断。
+    if rule_key == "paper" and context.get("is_corresponding") is not None:
+        extracted["corresponding_author"] = bool(context.get("is_corresponding"))
     suggested = _number(data.get("suggested_score"))
     confidence = _number(data.get("confidence"), 0.5) or 0.5
     rationale = str(data.get("rationale") or "").strip()

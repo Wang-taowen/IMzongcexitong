@@ -73,11 +73,15 @@ def create_app(config=None):
         options = {}
         if app.config["MYSQL_TLS_CA"]:
             options.update(ssl_ca=app.config["MYSQL_TLS_CA"], ssl_verify_cert=True, ssl_verify_identity=True)
-        return connector.connect(
+        connection = connector.connect(
             host=app.config["MYSQL_HOST"], port=app.config["MYSQL_PORT"],
             database="student_assessment", user=username, password=password,
             charset="utf8mb4", autocommit=True, connection_timeout=5, **options,
         )
+        # v15 R3：隔离级别在连接层统一设置一次，存储过程内不再设置。
+        with connection.cursor() as cursor:
+            cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        return connection
 
     def execute(connection, sql, params=()):
         result = []
@@ -353,8 +357,12 @@ def create_app(config=None):
                 date = request.form.get("occurred_on", "")
                 if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
                     raise ValueError("请选择发生日期。")
+                paper_title = request.form.get("paper_title", "").strip() or None
+                corresponding = request.form.get("is_corresponding")
+                is_corresponding = None if corresponding in (None, "") else corresponding == "1"
                 result = call("save_item", year, edit, form_int("project_id"),
-                              request.form.get("details", "").strip(), form_score("claimed_score"), date)
+                              request.form.get("details", "").strip(), form_score("claimed_score"), date,
+                              paper_title, is_corresponding)
                 edit = result[0][0]["item_id"]
                 message = "条目已保存，可在下方添加证明材料。"
             elif action == "upload":
@@ -509,7 +517,8 @@ def create_app(config=None):
             extracted = draft.get("extracted", {})
             call("web_save_ai_draft", item_id, draft["source"], draft["model"], draft["prompt_version"],
                  draft.get("rule_key"), extracted.get("subtype"), extracted.get("author_rank"),
-                 extracted.get("author_count"), extracted.get("team_size"), extracted.get("award_level"),
+                 extracted.get("author_count"), extracted.get("corresponding_author"),
+                 extracted.get("team_size"), extracted.get("award_level"),
                  extracted.get("award_rank"), extracted.get("hours"), draft["suggested_score"],
                  draft["confidence"], draft["rationale"], draft.get("raw"))
             flash("AI 初审草稿已生成，仅供审核参考。", "success")

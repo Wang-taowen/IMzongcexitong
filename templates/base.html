@@ -13,20 +13,21 @@
 <div class="shell">
   <aside class="sidebar">
     <a class="brand" href="{{ url_for('home') }}">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="brand-mark" aria-hidden="true">信</span>
       <span><strong>信息管理系</strong><small>学生综合测评</small></span>
     </a>
     <nav aria-label="主导航">
+      <span class="nav-label">工作区</span>
       {% if account.actor == 'student' %}
-      <a class="{{ 'current' if request.endpoint == 'student_workspace' }}" href="{{ url_for('student_workspace') }}"><span aria-hidden="true">▤</span>我的申报</a>
-      <a class="{{ 'current' if request.endpoint == 'student_results' }}" href="{{ url_for('student_results') }}"><span aria-hidden="true">◈</span>测评结果</a>
+      <a class="{{ 'current' if request.endpoint == 'student_workspace' }}" href="{{ url_for('student_workspace') }}"><span class="nav-ico" aria-hidden="true">▤</span>我的申报</a>
+      <a class="{{ 'current' if request.endpoint == 'student_results' }}" href="{{ url_for('student_results') }}"><span class="nav-ico" aria-hidden="true">◈</span>测评结果</a>
       {% elif account.actor in review_roles %}
-      <a class="{{ 'current' if request.endpoint == 'review' }}" href="{{ url_for('review') }}"><span aria-hidden="true">✓</span>审核工作台</a>
-      {% if account.actor == 'initial' %}<a class="{{ 'current' if request.endpoint == 'base_scores' }}" href="{{ url_for('base_scores') }}"><span aria-hidden="true">▤</span>基础分录入</a>{% endif %}
+      <a class="{{ 'current' if request.endpoint == 'review' }}" href="{{ url_for('review') }}"><span class="nav-ico" aria-hidden="true">✓</span>审核工作台</a>
+      {% if account.actor == 'initial' %}<a class="{{ 'current' if request.endpoint == 'base_scores' }}" href="{{ url_for('base_scores') }}"><span class="nav-ico" aria-hidden="true">▦</span>基础分录入</a>{% endif %}
       {% elif account.actor == 'publisher' %}
-      <a class="current" href="{{ url_for('publication') }}"><span aria-hidden="true">◈</span>结果公示</a>
+      <a class="current" href="{{ url_for('publication') }}"><span class="nav-ico" aria-hidden="true">◉</span>结果公示</a>
       {% else %}
-      <a class="current" href="{{ url_for('analytics') }}"><span aria-hidden="true">▥</span>测评统计</a>
+      <a class="current" href="{{ url_for('analytics') }}"><span class="nav-ico" aria-hidden="true">▥</span>测评统计</a>
       {% endif %}
     </nav>
     <div class="sidebar-bottom">
@@ -37,14 +38,17 @@
   <div class="main-shell">
     <header class="topbar">
       <span class="breadcrumb">工作台 <span aria-hidden="true">/</span> <strong>{{ title }}</strong></span>
-      {% if years %}
-      <form method="get" class="year-picker">
-        <label for="year">测评学年</label>
-        <select name="year" id="year" data-submit-on-change>{% for option in years %}<option value="{{ option.year_id }}" {{ 'selected' if year.year_id == option.year_id }}>{{ option.year_name }}</option>{% endfor %}</select>
-        {% if selected %}<input type="hidden" name="filter" value="{{ selected }}">{% endif %}
-        <noscript><button class="quiet">切换</button></noscript>
-      </form>
-      {% elif demo %}<span class="demo-marker">演示环境</span>{% endif %}
+      <div class="topbar-right">
+        {% if years %}
+        <form method="get" class="year-picker">
+          <label for="year">测评学年</label>
+          <select name="year" id="year" data-submit-on-change>{% for option in years %}<option value="{{ option.year_id }}" {{ 'selected' if year.year_id == option.year_id }}>{{ option.year_name }}</option>{% endfor %}</select>
+          {% if selected %}<input type="hidden" name="filter" value="{{ selected }}">{% endif %}
+          <noscript><button class="quiet">切换</button></noscript>
+        </form>
+        {% endif %}
+        {% if demo %}<span class="demo-marker">演示环境</span>{% endif %}
+      </div>
     </header>
 {% endif %}
     <main id="content" class="{{ 'content' if account else 'login-main' }}">

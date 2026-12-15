@@ -77,17 +77,17 @@ class ConstraintAuditTests(unittest.TestCase):
     def test_01_item_cap(self):
         self.call(self.student, "save_form", YEAR, "约束测试：甲的表单")
         with self.assertRaises(connector.Error) as ctx:
-            self.call(self.student, "save_item", YEAR, None, 101, "超过单项上限的论文", 7, "2026-10-10")
+            self.call(self.student, "save_item", YEAR, None, 101, "超过单项上限的论文", 7, "2026-10-10", "超限论文", False)
         self.assertIn("申报分不能超过单项封顶分", str(ctx.exception))
 
     def test_02_item_cap_and_max_items(self):
         self.call(self.student, "save_form", YEAR, "约束测试：条数与核定分")
-        i1 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛甲", 3.5, "2026-10-10")[0][1][0][0]
-        i2 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛乙", 3, "2026-10-11")[0][1][0][0]
+        i1 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛甲", 3.5, "2026-10-10", None, None)[0][1][0][0]
+        i2 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛乙", 3, "2026-10-11", None, None)[0][1][0][0]
         self.call(self.student, "add_evidence", YEAR, i1, "竞赛甲.txt", b"proof-a")
         self.call(self.student, "add_evidence", YEAR, i2, "竞赛乙.txt", b"proof-b")
         with self.assertRaises(connector.Error) as ctx:
-            self.call(self.student, "save_item", YEAR, None, 104, "竞赛丙", 2, "2026-10-12")
+            self.call(self.student, "save_item", YEAR, None, 104, "竞赛丙", 2, "2026-10-12", None, None)
         self.assertIn("申报条数已达上限", str(ctx.exception))
         self.call(self.student, "submit_form", YEAR)
         for item in (i1, i2):
@@ -194,12 +194,12 @@ class ConstraintAuditTests(unittest.TestCase):
 
     def test_11_review_item_diff(self):
         self.call(self.student_other, "save_form", YEAR, "约束测试：驳回重提")
-        item = self.call(self.student_other, "save_item", YEAR, None, 101, "初稿", 2, "2026-10-10")[0][1][0][0]
+        item = self.call(self.student_other, "save_item", YEAR, None, 101, "初稿", 2, "2026-10-10", "驳回重提论文", False)[0][1][0][0]
         self.call(self.student_other, "add_evidence", YEAR, item, "证明.txt", b"diff-proof")
         self.call(self.student_other, "submit_form", YEAR)
         self.call(self.initial, "review_item", item, "return", "请补充说明", None)
         self.call(self.student_other, "reopen_form", YEAR)
-        self.call(self.student_other, "save_item", YEAR, item, 101, "补充后的说明", 3, "2026-10-10")
+        self.call(self.student_other, "save_item", YEAR, item, 101, "补充后的说明", 3, "2026-10-10", "驳回重提论文", False)
         self.call(self.student_other, "submit_form", YEAR)
         cols, rows = self.call(self.initial, "review_item_diff", item)[0]
         self.assertEqual(len(rows), 1)
@@ -328,7 +328,7 @@ class ConstraintAuditTests(unittest.TestCase):
         self.assertIn("无权访问此申报条目", str(ctx.exception))
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.initial_other, "web_save_ai_draft", item, "ai", "test-model", "v2",
-                      "competition", "校级一等奖", None, None, 3, "校级", "一等奖", None, 1.0, 0.5, "越权测试", "")
+                      "competition", "校级一等奖", None, None, None, 3, "校级", "一等奖", None, 1.0, 0.5, "越权测试", "")
         self.assertIn("无权访问此申报条目", str(ctx.exception))
         # 学生账号无 web_ai_draft 的 EXECUTE（A2 后仅授审核员），调用在子程序权限层即被拦截
         with self.assertRaises(connector.Error):
@@ -571,6 +571,68 @@ class ConstraintAuditTests(unittest.TestCase):
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.publisher, "web_open_submissions", y3)
         self.assertIn("只有已到开放时刻的草稿学年可手工开放", str(ctx.exception))
+
+
+    # v15（R5）：同一篇论文最多一名通讯作者；撤销后名额释放；
+    # 论文项目必填结构化字段，非论文项目不接受该字段。
+
+    def test_27_one_corresponding_per_paper(self):
+        y4 = "2029-2030"
+        self.query(self.admin,
+                   "INSERT INTO academic_year(year_id, year_name, starts_on, ends_on, opens_at, deadline_at, status) "
+                   "VALUES (%s, '2029-2030 测评学年', '2029-09-01', '2030-08-31', "
+                   "UTC_TIMESTAMP() - INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 30 DAY, 'open')", (y4,))
+        self.call(self.student, "save_form", y4, "通讯作者约束测试")
+        self.call(self.student_other, "save_form", y4, "通讯作者约束测试")
+        title = "多通讯作者约束测试论文"
+        mine = self.call(self.student, "save_item", y4, None, 101, "本人为通讯作者", 2.4,
+                         "2029-10-10", title, True)[0][1][0][0]
+        # 第二名通讯作者被唯一索引拒绝
+        with self.assertRaises(connector.Error) as ctx:
+            self.call(self.student_other, "save_item", y4, None, 101, "本人也标通讯作者", 2.4,
+                      "2029-10-10", title, True)
+        self.assertIn("uq_one_corresponding", str(ctx.exception))
+        # 同篇论文的非通讯作者不受限
+        other = self.call(self.student_other, "save_item", y4, None, 101, "本人为第二作者", 1.0,
+                          "2029-10-10", title, False)[0][1][0][0]
+        # 论文项目缺结构化字段被拒
+        with self.assertRaises(connector.Error) as ctx:
+            self.call(self.student_other, "save_item", y4, None, 101, "缺论文题目", 1.0,
+                      "2029-10-10", None, False)
+        self.assertIn("论文项目须填写论文题目", str(ctx.exception))
+        # 非论文项目不接受论文字段
+        with self.assertRaises(connector.Error) as ctx:
+            self.call(self.student_other, "save_item", y4, None, 104, "竞赛带论文字段", 1.0,
+                      "2029-10-10", title, True)
+        self.assertIn("非论文项目不接受论文题目", str(ctx.exception))
+        # 撤销后名额释放，另一人可登记为通讯作者
+        self.call(self.student, "withdraw_item", y4, mine)
+        taken = self.call(self.student_other, "save_item", y4, other, 101, "改标通讯作者", 2.4,
+                          "2029-10-10", title, True)[0][1][0][0]
+        self.assertEqual(taken, other)
+
+    # v15（R1）：审计表不设外键——被审计对象不存在时日志仍能写入。
+
+    def test_28_audit_log_without_fk(self):
+        # 外键约束与权限无关：root 写入孤儿记录成功即证明三个外键已移除。
+        self.query(self.root,
+                   "INSERT INTO privacy_access_log(reviewer_id, item_id, evidence_id) "
+                   "VALUES (999999, 999999, 999999)")
+        rows = self.query(self.admin,
+                          "SELECT reviewer_id, item_id, evidence_id FROM privacy_access_log "
+                          "WHERE reviewer_id = 999999")
+        self.assertEqual(rows, [(999999, 999999, 999999)])
+        self.query(self.root, "DELETE FROM privacy_access_log WHERE reviewer_id = 999999")
+        # 审计表只经存储过程写入：管理员仅有 SELECT，直接 INSERT 应被拒。
+        with self.assertRaises(connector.Error) as ctx:
+            self.query(self.admin,
+                       "INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES (999998, 999998)")
+        self.assertIn("INSERT command denied", str(ctx.exception))
+        fks = self.query(self.root,
+                         "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
+                         "WHERE TABLE_SCHEMA = 'student_assessment' AND TABLE_NAME = 'privacy_access_log' "
+                         "AND REFERENCED_TABLE_NAME IS NOT NULL")
+        self.assertEqual(fks[0][0], 0)
 
 
 if __name__ == "__main__":

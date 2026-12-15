@@ -9,16 +9,16 @@
   <div class="metric"><span class="metric-icon" aria-hidden="true">✓</span><div><small>公示时间</small><strong class="metric-date">{{ year.published_at|date_cn }}</strong></div></div>
 </div>
 <div class="workspace-grid">
-  <section class="panel"><div class="section-head"><div><h2>项目申报进度</h2><p>查看各测评项目的申报和终审通过数量。</p></div></div>{{ project_stats(stats) }}</section>
+  <section class="panel"><div class="section-head"><div><h2>项目申报进度</h2></div></div>{{ project_stats(stats) }}</section>
   <section class="panel control-panel">
-    <div class="section-head"><h2>公示操作</h2></div>
+    <div class="section-head"><div><h2>公示操作</h2></div></div>
     {% if year.status == 'published' %}
-      <p>本学年已于 {{ year.published_at|date_cn }} 公示。</p>
+      <p>本学年已于 {{ year.published_at|date_cn }} 公示，结果与校验码已落盘。</p>
     {% else %}
       {% if year.status == 'open' %}
       <form class="fields control" method="post" action="{{ url_for('publication_action', action='close') }}">
         {{ hidden(csrf, year.year_id) }}
-        <p>结束后，学生无法再提交、撤回或修改填报表。</p>
+        <p class="step-hint">第 1 步 · 结束后，学生无法再提交、撤回或修改填报表。</p>
         <label class="check"><input type="checkbox" name="confirm" value="yes" required>确认结束本学年申报</label>
         <button class="button secondary fit">结束申报</button>
       </form>
@@ -26,10 +26,12 @@
       {% if not before_deadline %}
       <form class="fields control" method="post" action="{{ url_for('publication_action', action='publish') }}">
         {{ hidden(csrf, year.year_id) }}
-        <p>所有已提交表单通过终审后，才可生成并公示结果。</p>
+        <p class="step-hint">第 2 步 · 所有已提交表单通过终审后，才可生成并公示结果。</p>
         <label class="check"><input type="checkbox" name="confirm" value="yes" required>确认生成并公示结果</label>
         <button class="button primary fit">公示结果 →</button>
       </form>
+      {% else %}
+      <p class="step-hint">未到申报截止时间，公示操作将在截止后开放。</p>
       {% endif %}
     {% endif %}
   </section>
