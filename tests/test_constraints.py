@@ -77,17 +77,17 @@ class ConstraintAuditTests(unittest.TestCase):
     def test_01_item_cap(self):
         self.call(self.student, "save_form", YEAR, "约束测试：甲的表单")
         with self.assertRaises(connector.Error) as ctx:
-            self.call(self.student, "save_item", YEAR, None, 101, "超过单项上限的论文", 7, "2026-10-10", "超限论文", False)
+            self.call(self.student, "save_item", YEAR, None, 101, "超过单项上限的论文", 7, "2026-10-10", "超限论文", False, None)
         self.assertIn("申报分不能超过单项封顶分", str(ctx.exception))
 
     def test_02_item_cap_and_max_items(self):
         self.call(self.student, "save_form", YEAR, "约束测试：条数与核定分")
-        i1 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛甲", 3.5, "2026-10-10", None, None)[0][1][0][0]
-        i2 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛乙", 3, "2026-10-11", None, None)[0][1][0][0]
+        i1 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛甲", 3.5, "2026-10-10", None, None, None)[0][1][0][0]
+        i2 = self.call(self.student, "save_item", YEAR, None, 104, "竞赛乙", 3, "2026-10-11", None, None, None)[0][1][0][0]
         self.call(self.student, "add_evidence", YEAR, i1, "竞赛甲.txt", b"proof-a")
         self.call(self.student, "add_evidence", YEAR, i2, "竞赛乙.txt", b"proof-b")
         with self.assertRaises(connector.Error) as ctx:
-            self.call(self.student, "save_item", YEAR, None, 104, "竞赛丙", 2, "2026-10-12", None, None)
+            self.call(self.student, "save_item", YEAR, None, 104, "竞赛丙", 2, "2026-10-12", None, None, None)
         self.assertIn("申报条数已达上限", str(ctx.exception))
         self.call(self.student, "submit_form", YEAR)
         for item, score in ((i1, 3.5), (i2, 3)):
@@ -196,12 +196,12 @@ class ConstraintAuditTests(unittest.TestCase):
 
     def test_11_review_item_diff(self):
         self.call(self.student_other, "save_form", YEAR, "约束测试：驳回重提")
-        item = self.call(self.student_other, "save_item", YEAR, None, 101, "初稿", 2, "2026-10-10", "驳回重提论文", False)[0][1][0][0]
+        item = self.call(self.student_other, "save_item", YEAR, None, 101, "初稿", 2, "2026-10-10", "驳回重提论文", False, None)[0][1][0][0]
         self.call(self.student_other, "add_evidence", YEAR, item, "证明.txt", b"diff-proof")
         self.call(self.student_other, "submit_form", YEAR)
         self.call(self.initial, "review_item", item, "return", "请补充说明", None)
         self.call(self.student_other, "reopen_form", YEAR)
-        self.call(self.student_other, "save_item", YEAR, item, 101, "补充后的说明", 3, "2026-10-10", "驳回重提论文", False)
+        self.call(self.student_other, "save_item", YEAR, item, 101, "补充后的说明", 3, "2026-10-10", "驳回重提论文", False, None)
         self.call(self.student_other, "submit_form", YEAR)
         cols, rows = self.call(self.initial, "review_item_diff", item)[0]
         self.assertEqual(len(rows), 1)
@@ -586,29 +586,29 @@ class ConstraintAuditTests(unittest.TestCase):
         self.call(self.student_other, "save_form", y4, "通讯作者约束测试")
         title = "多通讯作者约束测试论文"
         mine = self.call(self.student, "save_item", y4, None, 101, "本人为通讯作者", 2.4,
-                         "2029-10-10", title, True)[0][1][0][0]
+                         "2029-10-10", title, True, None)[0][1][0][0]
         # 第二名通讯作者被唯一索引拒绝
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.student_other, "save_item", y4, None, 101, "本人也标通讯作者", 2.4,
-                      "2029-10-10", title, True)
+                      "2029-10-10", title, True, None)
         self.assertIn("uq_one_corresponding", str(ctx.exception))
         # 同篇论文的非通讯作者不受限
         other = self.call(self.student_other, "save_item", y4, None, 101, "本人为第二作者", 1.0,
-                          "2029-10-10", title, False)[0][1][0][0]
+                          "2029-10-10", title, False, None)[0][1][0][0]
         # 论文项目缺结构化字段被拒
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.student_other, "save_item", y4, None, 101, "缺论文题目", 1.0,
-                      "2029-10-10", None, False)
+                      "2029-10-10", None, False, None)
         self.assertIn("论文项目须填写论文题目", str(ctx.exception))
         # 非论文项目不接受论文字段
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.student_other, "save_item", y4, None, 104, "竞赛带论文字段", 1.0,
-                      "2029-10-10", title, True)
+                      "2029-10-10", title, True, None)
         self.assertIn("非论文项目不接受论文题目", str(ctx.exception))
         # 撤销后名额释放，另一人可登记为通讯作者
         self.call(self.student, "withdraw_item", y4, mine)
         taken = self.call(self.student_other, "save_item", y4, other, 101, "改标通讯作者", 2.4,
-                          "2029-10-10", title, True)[0][1][0][0]
+                          "2029-10-10", title, True, None)[0][1][0][0]
         self.assertEqual(taken, other)
 
     # v15（R1）：审计表不设外键——被审计对象不存在时日志仍能写入。

@@ -544,9 +544,16 @@ def create_app(config=None):
                 paper_title = request.form.get("paper_title", "").strip() or None
                 corresponding = request.form.get("is_corresponding")
                 is_corresponding = None if corresponding in (None, "") else corresponding == "1"
+                hours_raw = request.form.get("volunteer_hours", "").strip()
+                hours = None
+                if hours_raw:
+                    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9])?", hours_raw):
+                        raise ValueError("志愿时长须为非负数，最多一位小数。")
+                    hours = Decimal(hours_raw)
+                claimed = Decimal("0") if hours is not None else form_score("claimed_score")
                 result = call("save_item", year, edit, form_int("project_id"),
-                              request.form.get("details", "").strip(), form_score("claimed_score"), date,
-                              paper_title, is_corresponding)
+                              request.form.get("details", "").strip(), claimed, date,
+                              paper_title, is_corresponding, hours)
                 edit = result[0][0]["item_id"]
                 uploaded = 0
                 for attachment in request.files.getlist("evidence"):
@@ -597,8 +604,13 @@ def create_app(config=None):
     def student_results():
         years, year = choose_year(prefer_published=True)
         results, scores = call("my_result", year["year_id"]) if year else ([], [])
+        volunteer = None
+        if year and results:
+            band = query("SELECT hours, rank_no, participant_count, band_score FROM volunteer_band "
+                         "WHERE year_id = %s AND student_id = %s", year["year_id"], g.account.person_id)
+            volunteer = band[0] if band else None
         return render_template("results.html", title="测评结果", years=years, year=year,
-                               result=results[0] if results else None, scores=scores)
+                               result=results[0] if results else None, scores=scores, volunteer=volunteer)
 
     @app.get("/review")
     @require(*REVIEWERS)
@@ -646,9 +658,15 @@ def create_app(config=None):
                 raise ValueError("请选择审核结论。")
             if g.account.actor == "counselor":
                 raise ValueError("辅导员为监督角色，不参与审批。")
-            if decision == "pass" and not request.form.get("score", "").strip():
+            item_rows = call("read_review_item", item_id)[0]
+            if not item_rows:
+                abort(404)
+            volunteer = item_rows[0]["rule_key"] == "volunteer"
+            if volunteer and request.form.get("score", "").strip():
+                raise ValueError("志愿项目只核对时长与证明，不填写分数。")
+            if decision == "pass" and not volunteer and not request.form.get("score", "").strip():
                 raise ValueError("通过时请填写分数。")
-            score = form_score("score") if decision == "pass" else None
+            score = form_score("score") if decision == "pass" and not volunteer else None
             call("review_item", item_id, decision, request.form.get("opinion", "").strip(), score)
             flash("审核决定已保存。", "success")
         except ValueError as error:
@@ -679,9 +697,15 @@ def create_app(config=None):
         if not rows:
             abort(404)
         row = rows[0]
-        response = send_file(BytesIO(row["file_body"]), mimetype="application/octet-stream",
-                             as_attachment=True, download_name=row["file_name"])
+        inline = request.args.get("inline") == "1"
+        extension = row["file_name"].rsplit(".", 1)[-1].lower() if "." in row["file_name"] else ""
+        mimetype = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                    "gif": "image/gif", "webp": "image/webp"}.get(extension, "application/octet-stream")
+        as_attachment = not inline or mimetype == "application/octet-stream"
+        response = send_file(BytesIO(row["file_body"]), mimetype=mimetype,
+                             as_attachment=as_attachment, download_name=row["file_name"])
         response.headers["X-File-SHA256"] = row["sha256"]
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     @app.get("/publication")
@@ -768,6 +792,8 @@ def create_app(config=None):
             if not context_rows:
                 abort(404)
             context = context_rows[0]
+            if context.get("rule_key") == "volunteer":
+                raise ValueError("志愿项目按公示时时长排名折算，无需 AI 初审。")
             context["evidence_texts"] = evidence_texts(item_id)
             draft = scoring.generate(context)
             extracted = draft.get("extracted", {})

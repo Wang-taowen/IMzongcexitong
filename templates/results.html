@@ -21,6 +21,7 @@
       {% endfor %}
     </ul>
   </div>
+  {% if volunteer %}<p class="step-hint">志愿服务：时长 {{ volunteer.hours|number }} 小时，年级第 {{ volunteer.rank_no }} / {{ volunteer.participant_count }} 名，按档折算 +{{ volunteer.band_score|number }} 分，已计入 C。</p>{% endif %}
 </section>
 {% else %}
 <section class="panel">{{ blank('本学年暂无个人结果', '结果公示后，可在这里查看总分、分项得分与排名。') }}{% if year %}<div class="panel-footer"><a class="button secondary" href="{{ url_for('student_workspace', year=year.year_id) }}">查看申报进度 →</a></div>{% endif %}</section>

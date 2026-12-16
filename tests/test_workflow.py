@@ -41,7 +41,7 @@ class AssessmentWorkflow(unittest.TestCase):
             with demo_database(directory) as config:
                 student = login(create_app(config), "student")
                 result = student.get("/student/results?year=2026-2027")
-                self.assertIn("106.40", result.get_data(as_text=True))
+                self.assertIn("106.90", result.get_data(as_text=True))
 
     def exercise(self, app, directory, config):
         year = "2026-2027"
@@ -156,6 +156,51 @@ class AssessmentWorkflow(unittest.TestCase):
         self.assertIn("结果已公示", text(post(final, "/publication/publish", {"year": year, "confirm": "yes"})))
         self.assertIn("106.40", text(student.get(f"/student/results?year={year}")))
         self.assertEqual(text(student.get(f"/analytics?year={year}")).count("106.40"), analytics_baseline)
+
+        # v24：志愿时长单独约束——学生填时长+截图，审核只核对一致性不给分；
+        # 公示时按年级排名折算档分入 C。4 人参与 40/30/20/10 → 第 1 名 25% → 0.5 分。
+        self.assertIn("已恢复申报", text(post(final, "/publication/reopen", {"year": year, "confirm": "yes", "days": "30"})))
+        self.assertIn("原表已撤回为草稿", text(post(student, "/student/action/reopen", {"year": year})))
+        result = post(student, "/student/action/item", {
+            "year": year, "project_id": "112", "claimed_score": "0",
+            "details": "志愿北京本学年总时长 40 小时", "occurred_on": "2026-10-10",
+            "volunteer_hours": "40",
+        })
+        self.assertIn("条目已保存", text(result))
+        vol = int(re.search(r"[?&]edit=(\d+)", result.request.url)[1])
+        self.assertIn("已上传 1 份证明材料", text(post(student, "/student/action/upload", {
+            "year": year, "item_id": vol, "evidence": (BytesIO(b"\x89PNG-fake"), "志愿截图.png"),
+        })))
+        self.assertIn("提交成功", text(post(student, "/student/action/submit", {"year": year})))
+        self.assertIn("不填写分数", text(post(initial, f"/review/{vol}", {"decision": "pass", "score": "1"})))
+        for item, score in ((paper, "2.4"), (book, "5"), (project, "3")):
+            self.assertIn("审核决定已保存", text(post(initial, f"/review/{item}", {"decision": "pass", "score": score})))
+            self.assertIn("审核决定已保存", text(post(final, f"/review/{item}", {"decision": "pass", "score": score})))
+        self.assertIn("审核决定已保存", text(post(initial, f"/review/{vol}", {"decision": "pass"})))
+        self.assertIn("审核决定已保存", text(post(final, f"/review/{vol}", {"decision": "pass"})))
+        # 其余三名有档案学生由管理员补登志愿时长，凑成 4 人排名。
+        admin = connector.connect(host=config["MYSQL_HOST"], port=config["MYSQL_PORT"],
+                                  user="root",
+                                  password=json.loads((directory / "local-state.json").read_text())["root_password"],
+                                  database="student_assessment", autocommit=True,
+                                  connection_timeout=5)
+        try:
+            with admin.cursor() as cur:
+                for sid, hours in (("S003", 30), ("S004", 20), ("S005", 10)):
+                    cur.execute("INSERT INTO application_form(student_id, year_id, status, round_no, submitted_at) "
+                                "VALUES (%s,%s,'submitted',1,UTC_TIMESTAMP(6))", (sid, year))
+                    form_id = cur.lastrowid
+                    cur.execute("INSERT INTO application_item(form_id, project_id, details, claimed_score, "
+                                "occurred_on, status, volunteer_hours) "
+                                "VALUES (%s,112,'志愿北京时长',0,'2026-10-10','approved',%s)", (form_id, hours))
+        finally:
+            admin.close()
+        self.assertIn("已结束该学年", text(post(final, "/publication/close", {"year": year, "confirm": "yes"})))
+        self.assertIn("结果已公示", text(post(final, "/publication/publish", {"year": year, "confirm": "yes"})))
+        page = text(student.get(f"/student/results?year={year}"))
+        self.assertIn("106.90", page)
+        self.assertIn("1 / 4", page)
+        self.assertIn("+0.5", page)
 
 
 if __name__ == "__main__":

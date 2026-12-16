@@ -27,18 +27,30 @@ if (evidenceInput && submitReview) {
   syncSubmitReview();
 }
 
-// 论文项目才显示结构化论文字段；隐藏时禁用输入，避免非论文申报误带字段。
+// 论文项目才显示结构化论文字段；志愿项目才显示时长字段并隐藏申报分；隐藏时禁用输入，避免误带字段。
 const projectSelect = document.querySelector("select[name=project_id]");
 const paperFields = document.querySelector("[data-paper-fields]");
+const volunteerFields = document.querySelector("[data-volunteer-fields]");
+const claimedField = document.querySelector("[data-claimed-field]");
 if (projectSelect && paperFields) {
-  const syncPaperFields = () => {
+  const syncRuleFields = () => {
     const option = projectSelect.selectedOptions[0];
-    const isPaper = Boolean(option && option.dataset.ruleKey === "paper");
+    const ruleKey = option ? option.dataset.ruleKey : "";
+    const isPaper = ruleKey === "paper";
+    const isVolunteer = ruleKey === "volunteer";
     paperFields.hidden = !isPaper;
     paperFields.querySelectorAll("input, select").forEach((field) => { field.disabled = !isPaper; });
+    if (volunteerFields) {
+      volunteerFields.hidden = !isVolunteer;
+      volunteerFields.querySelectorAll("input, select").forEach((field) => { field.disabled = !isVolunteer; });
+    }
+    if (claimedField) {
+      claimedField.hidden = isVolunteer;
+      claimedField.querySelectorAll("input").forEach((field) => { field.disabled = isVolunteer; });
+    }
   };
-  projectSelect.addEventListener("change", syncPaperFields);
-  syncPaperFields();
+  projectSelect.addEventListener("change", syncRuleFields);
+  syncRuleFields();
 }
 
 // 辅导员与院系终审为全系范围，不绑定班级；班级字段仅班级工作小组初审可见。

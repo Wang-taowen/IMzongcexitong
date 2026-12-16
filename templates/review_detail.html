@@ -7,14 +7,14 @@
   <div class="side-stack">
     <section class="panel">
       <div class="section-head"><h2>申报详情</h2></div>
-      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div><div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>班级工作小组初审分</dt><dd>{{ item.initial_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>
+      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div>{% if item.rule_key == 'volunteer' %}<div><dt>志愿时长</dt><dd>{{ item.volunteer_hours|number }} 小时</dd></div><div><dt>加分方式</dt><dd>公示时按年级时长排名折算，审核不给分</dd></div>{% else %}<div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>班级工作小组初审分</dt><dd>{{ item.initial_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>{% endif %}
       {% if item.rule_key == 'paper' %}<div><dt>论文题目</dt><dd>{{ item.paper_title or '—' }}</dd></div><div><dt>通讯作者</dt><dd>{{ '是' if item.is_corresponding else '否' }}</dd></div>{% endif %}</dl>
       <h3>申报细节</h3><p class="preserve">{{ item.details }}</p>
       {% if item.notes %}<h3>填报说明</h3><p class="preserve">{{ item.notes }}</p>{% endif %}
     </section>
     <section class="panel">
       <div class="section-head"><div><h2>证明材料</h2></div></div>
-      {% for file in files %}<div class="material"><strong>{{ file.file_name }}</strong><small>{{ file.uploaded_at|date_cn }}{{ ' · 历史材料' if not file.active }}</small><details><summary>文件摘要</summary><code>{{ file.sha256 }}</code></details><a class="text-link" href="{{ url_for('evidence', evidence_id=file.evidence_id) }}">下载材料 ↓</a></div>{% else %}<p class="muted">该条目无证明材料。</p>{% endfor %}
+      {% for file in files %}{% set ext = file.file_name.rsplit('.', 1)[-1].lower() if '.' in file.file_name else '' %}<div class="material"><strong>{{ file.file_name }}</strong><small>{{ file.uploaded_at|date_cn }}{{ ' · 历史材料' if not file.active }}</small>{% if ext in ['png', 'jpg', 'jpeg', 'gif', 'webp'] %}<img class="evidence-preview" src="{{ url_for('evidence', evidence_id=file.evidence_id, inline=1) }}" alt="{{ file.file_name }}">{% endif %}<details><summary>文件摘要</summary><code>{{ file.sha256 }}</code></details><a class="text-link" href="{{ url_for('evidence', evidence_id=file.evidence_id) }}">下载材料 ↓</a></div>{% else %}<p class="muted">该条目无证明材料。</p>{% endfor %}
     </section>
     <section class="panel">
       <div class="section-head"><div><h2>审核历史</h2></div></div>
@@ -34,7 +34,7 @@
     </section>
   </div>
   <aside class="side-stack">
-    {% if ai %}
+    {% if ai and item.rule_key != 'volunteer' %}
     <section class="panel ai-panel">
       <div class="section-head"><div><h2>AI 初审草稿</h2></div><span class="tag">{{ '规则' if ai.source == 'rule' else ('规则复核' if ai.source == 'hybrid' else 'AI') }}</span></div>
       <div class="ai-score"><strong>{{ ai.suggested_score|number }}</strong><span class="muted">建议分</span></div>
@@ -45,17 +45,21 @@
     </section>
     {% endif %}
     {% if actionable %}
+    {% if item.rule_key != 'volunteer' %}
     <section class="panel">
       <div class="section-head"><div><h2>生成初审草稿</h2></div></div>
       <form method="post" action="{{ url_for('review_ai', item_id=item.item_id) }}">{{ hidden(csrf) }}<button class="button secondary fit" type="submit">生成 / 重新生成 AI 初审草稿</button></form>
     </section>
+    {% endif %}
     <section class="panel">
       <div class="section-head"><div><h2>提交审核决定</h2></div></div>
       <form method="post" class="fields">
         {{ hidden(csrf) }}
         <label>审核意见<textarea name="opinion" rows="3" maxlength="2000" placeholder="驳回时须说明补正要求"></textarea></label>
+        {% if item.rule_key == 'volunteer' %}<p class="step-hint">只核对志愿时长与证明截图是否一致：一致即通过，不一致驳回。通过后不给分，公示时按年级时长排名折算加分。</p>{% else %}
         {% if account.actor == 'initial' %}<label>初审给分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ ai.suggested_score|number if ai else '' }}" placeholder="通过时必填，将流转至终审并告知学生"></label>{% endif %}
         {% if account.actor == 'final' %}<label>终审核定分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ item.initial_score|number if item.initial_score is not none else (ai.suggested_score|number if ai else '') }}" placeholder="通过时必填，默认班级工作小组初审分"></label>{% endif %}
+        {% endif %}
         <div class="actions"><button type="submit" class="button primary" name="decision" value="pass">审核通过</button><button type="submit" class="button danger-outline" name="decision" value="return">驳回</button></div>
       </form>
     </section>

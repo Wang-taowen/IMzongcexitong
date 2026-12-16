@@ -356,6 +356,8 @@ dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
 /* ── 公示控制 ────────────────────────────── */
 .control + .control { margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--line); }
 .control-panel .step-hint { font-size: 12px; color: var(--muted); }
+.step-hint { font-size: 12px; color: var(--muted); }
+.evidence-preview { display: block; max-width: 100%; max-height: 420px; border: 1px solid var(--line); margin: 8px 0; }
 
 /* ── 错误页 ──────────────────────────────── */
 .error-page { max-width: 600px; margin: 36px auto; text-align: center; }

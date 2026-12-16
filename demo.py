@@ -30,7 +30,7 @@ DEMO_USERS = {
     "initial_other": ("sa_demo_initial2", "sa_reviewer"),
     "student_other": ("sa_demo_s002", "sa_student"),
 }
-INSTALL_FILES = ("01_创建数据库.sql", "02_演示数据.sql", "03_网页接口.sql", "07_审核流程v19.sql", "09_恢复申报v23.sql")
+INSTALL_FILES = ("01_创建数据库.sql", "02_演示数据.sql", "03_网页接口.sql", "07_审核流程v19.sql", "09_恢复申报v23.sql", "10_志愿时长v24.sql")
 
 
 def mysql_tools():

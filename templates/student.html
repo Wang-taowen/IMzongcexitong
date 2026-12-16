@@ -41,7 +41,7 @@
       <div class="item-list">
       {% for item in items %}
         <article class="item-row">
-          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.initial_score is not none %} · 班级工作小组初审 +{{ item.initial_score | number }} 分{% endif %}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}{% for file in attachments.get(item.item_id, []) %}<small class="file-tag">▤ {{ file.file_name }}</small>{% endfor %}</div></div>
+          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.initial_score is not none %} · 班级工作小组初审 +{{ item.initial_score | number }} 分{% endif %}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}{% if item.volunteer_hours is not none %}<small>志愿时长 {{ item.volunteer_hours | number }} 小时 · 加分公示时按年级排名折算</small>{% endif %}{% for file in attachments.get(item.item_id, []) %}<small class="file-tag">▤ {{ file.file_name }}</small>{% endfor %}</div></div>
           {{ badge(item.status) }}
           {% if can_edit and item.item_id in draft %}<a class="text-link" href="{{ url_for('student_workspace', year=year.year_id, edit=item.item_id, _anchor='edit-item') }}">编辑</a>{% endif %}
           {% if item.return_reason %}<p class="return-reason">第 {{ item.returned_in_round }} 轮驳回意见 · {{ item.return_reason }}</p>{% endif %}
@@ -54,6 +54,7 @@
         {% set entry = draft.get(editing) %}
         {% set entry_project = (projects | selectattr('project_id', 'equalto', entry.project_id) | first) if entry else None %}
         {% set is_paper = entry_project and entry_project.rule_key == 'paper' %}
+        {% set is_volunteer = entry_project and entry_project.rule_key == 'volunteer' %}
         <details class="editor" id="edit-item" {{ 'open' if entry or not items }}>
           <summary>{{ '编辑条目 #' ~ entry.item_id if entry else '新增申报条目' }}</summary>
           <div class="editor-body">
@@ -65,7 +66,7 @@
               {% for project in projects %}<option value="{{ project.project_id }}" data-rule-key="{{ project.rule_key }}" {{ 'selected' if entry and project.project_id == entry.project_id }}>{{ project.project_name }}{{ ' · 需要证明' if project.evidence_required }}</option>{% endfor %}
             </select></label>
             <div class="split-fields">
-              <label>申报分值<input required name="claimed_score" type="number" min="0" max="99999999.99" step=".01" value="{{ entry.claimed_score | number if entry else '' }}"></label>
+              <label data-claimed-field {{ 'hidden' if is_volunteer else '' }}>申报分值<input required name="claimed_score" type="number" min="0" max="99999999.99" step=".01" value="{{ entry.claimed_score | number if entry else '' }}" {{ 'disabled' if is_volunteer else '' }}></label>
               <label>发生日期<input required name="occurred_on" type="date" min="{{ year.starts_on }}" max="{{ year.ends_on }}" value="{{ entry.occurred_on if entry else '' }}"></label>
             </div>
             <label>申报细节<textarea required name="details" rows="3" maxlength="5000" placeholder="填写活动、成绩或参与情况">{{ entry.details if entry else '' }}</textarea></label>
@@ -77,6 +78,10 @@
                 <option value="0" {{ 'selected' if entry and entry.is_corresponding == 0 }}>否</option>
                 <option value="1" {{ 'selected' if entry and entry.is_corresponding == 1 }}>是（含导师一作、本人通讯）</option>
               </select></label>
+            </fieldset>
+            <fieldset class="paper-fields" data-volunteer-fields {{ '' if is_volunteer else 'hidden' }}>
+              <span class="paper-legend">志愿服务 · 时长须与证明截图一致，审核只核对不给分</span>
+              <label>志愿时长（小时）<input name="volunteer_hours" type="number" min="0" max="99999.9" step=".1" required value="{{ entry.volunteer_hours | number if entry and entry.volunteer_hours is not none else '' }}" placeholder="志愿北京小程序本学年总时长" {{ '' if is_volunteer else 'disabled' }}></label>
             </fieldset>
             <label>证明材料 <span class="muted">(可多选，保存条目时一并上传；单份不超过 5 MiB)</span><input type="file" name="evidence" multiple data-evidence-input></label>
             <div class="actions"><button class="button primary fit" type="submit">保存条目</button>{% if entry %}<a class="button secondary" href="{{ url_for('student_workspace', year=year.year_id, _anchor='edit-item') }}">新建其他条目</a>{% endif %}</div>
