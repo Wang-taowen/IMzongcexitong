@@ -34,6 +34,15 @@
       <p class="step-hint">未到申报截止时间，公示操作将在截止后开放。</p>
       {% endif %}
     {% endif %}
+    {% if year.status in ('review', 'published') %}
+    <form class="fields control" method="post" action="{{ url_for('publication_action', action='reopen') }}">
+      {{ hidden(csrf, year.year_id) }}
+      <p class="step-hint">恢复后学生可继续申报或撤回修改；本次公示结果与校验码作废，审完须重新结束申报并公示。</p>
+      <label>截止顺延天数<input required name="days" type="number" min="1" max="365" value="60"></label>
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required>确认恢复本学年申报</label>
+      <button class="button secondary fit">恢复申报</button>
+    </form>
+    {% endif %}
   </section>
 </div>
 {% else %}<section class="panel">{{ blank('没有可管理的学年', '请先在数据库中配置并启用测评学年。') }}</section>{% endif %}

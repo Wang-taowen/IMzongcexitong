@@ -33,7 +33,7 @@ OPERATIONS = {
     "submit_form", "my_form_status", "my_result", "my_evidence", "review_queue", "read_review_item",
     "read_evidence", "review_item", "publish_year", "web_profile", "web_draft",
     "web_close_submissions", "web_projects", "web_base_scores", "set_base_assessment",
-    "web_ai_context", "web_ai_draft", "web_save_ai_draft", "web_supervision_note",
+    "web_ai_context", "web_ai_draft", "web_save_ai_draft", "web_supervision_note", "web_reopen_submissions",
 }
 SESSION_SECONDS = 8 * 60 * 60
 MAX_EVIDENCE = 5 * 1024 * 1024
@@ -699,7 +699,8 @@ def create_app(config=None):
     def publication_action(action):
         year = form_year()
         procedures = {"close": ("web_close_submissions", "已结束该学年的申报。"),
-                      "publish": ("publish_year", "计分与排名已生成，结果已公示。")}
+                      "publish": ("publish_year", "计分与排名已生成，结果已公示。"),
+                      "reopen": ("web_reopen_submissions", "已恢复申报，截止时间已顺延。")}
         if action not in procedures:
             abort(404)
         procedure, message = procedures[action]
@@ -707,8 +708,16 @@ def create_app(config=None):
             flash("请勾选确认后继续。", "error")
         else:
             try:
-                call(procedure, year)
+                if action == "reopen":
+                    days = int(request.form.get("days", "60"))
+                    if not 1 <= days <= 365:
+                        raise ValueError
+                    call(procedure, year, days)
+                else:
+                    call(procedure, year)
                 flash(message, "success")
+            except ValueError:
+                flash("顺延天数须为 1 到 365 的整数。", "error")
             except connector.Error as error:
                 flash(handle_db_error(error), "error")
         return redirect(url_for("publication", year=year), code=303)

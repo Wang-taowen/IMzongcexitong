@@ -140,6 +140,22 @@ class AssessmentWorkflow(unittest.TestCase):
         self.assertIn("年级第 1 名", page)
         self.assertIn("10.40", page)  # B2 = 2.4 + 5 + 3
         self.assertIn("106.40", text(student.get(f"/analytics?year={year}")))
+        analytics_baseline = text(student.get(f"/analytics?year={year}")).count("106.40")
+
+        # v23：已公示后院系终审可恢复申报；学生撤回重报、重审、重新公示，结果不重复。
+        self.assertIn("恢复申报", text(final.get(f"/publication?year={year}")))
+        self.assertIn("顺延天数", text(post(final, "/publication/reopen", {"year": year, "confirm": "yes", "days": "0"})))
+        self.assertIn("已恢复申报", text(post(final, "/publication/reopen", {"year": year, "confirm": "yes", "days": "30"})))
+        self.assertIn("撤回并修改", text(student.get(f"/student?year={year}")))
+        self.assertIn("原表已撤回为草稿", text(post(student, "/student/action/reopen", {"year": year})))
+        self.assertIn("提交成功", text(post(student, "/student/action/submit", {"year": year})))
+        for item, score in ((paper, "2.4"), (book, "5"), (project, "3")):
+            self.assertIn("审核决定已保存", text(post(initial, f"/review/{item}", {"decision": "pass", "score": score})))
+            self.assertIn("审核决定已保存", text(post(final, f"/review/{item}", {"decision": "pass", "score": score})))
+        self.assertIn("已结束该学年", text(post(final, "/publication/close", {"year": year, "confirm": "yes"})))
+        self.assertIn("结果已公示", text(post(final, "/publication/publish", {"year": year, "confirm": "yes"})))
+        self.assertIn("106.40", text(student.get(f"/student/results?year={year}")))
+        self.assertEqual(text(student.get(f"/analytics?year={year}")).count("106.40"), analytics_baseline)
 
 
 if __name__ == "__main__":
