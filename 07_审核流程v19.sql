@@ -36,6 +36,18 @@ BEGIN
         PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
     END LOOP;
     CLOSE cur;
+    -- 存量"待复审"条目直接进入院系终审。
+    UPDATE application_item SET status = 'final_pending' WHERE status = 'counselor_pending';
+
+    -- 存量初审通过记录当时无需给分：按核定分（未终审者按申报分）回填，否则新 CHECK 拒绝历史数据。
+    UPDATE review_record r JOIN application_item i ON i.item_id = r.item_id
+       SET r.approved_score = COALESCE(i.final_score, i.claimed_score)
+     WHERE r.stage = 'initial' AND r.decision = 'pass' AND r.approved_score IS NULL;
+    UPDATE application_item i
+       SET i.initial_score = COALESCE(i.final_score, i.claimed_score)
+     WHERE i.initial_score IS NULL AND i.status IN ('final_pending','approved')
+       AND EXISTS (SELECT 1 FROM review_record r
+                   WHERE r.item_id = i.item_id AND r.stage = 'initial' AND r.decision = 'pass');
     ALTER TABLE review_record ADD CONSTRAINT chk_review_score CHECK (round_no > 0 AND
         ((stage IN ('initial','final') AND decision = 'pass' AND approved_score IS NOT NULL AND approved_score >= 0)
          OR ((stage NOT IN ('initial','final') OR decision <> 'pass') AND approved_score IS NULL)));
@@ -51,9 +63,6 @@ BEGIN
         FOREIGN KEY (item_id) REFERENCES application_item(item_id),
         FOREIGN KEY (reviewer_id) REFERENCES reviewer(reviewer_id)
     ) COMMENT='辅导员监督异议（人在环外，只标记不审批）';
-
-    -- 存量"待复审"条目直接进入院系终审。
-    UPDATE application_item SET status = 'final_pending' WHERE status = 'counselor_pending';
 END$$
 DELIMITER ;
 CALL sa_migrate_v19();
