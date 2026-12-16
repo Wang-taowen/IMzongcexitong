@@ -113,7 +113,7 @@ class AssessmentWorkflow(unittest.TestCase):
         self.assertIn("监督角色", text(post(counselor, f"/review/{paper}", {"decision": "pass", "score": "2.4"})))
         self.assertIn("监督异议已记录", text(post(counselor, f"/review/{paper}/note", {"note": "演示异议：请复核作者顺序"})))
         self.assertIn("演示异议", text(initial.get(f"/review/{paper}")))
-        self.assertIn("班级初审 +2.40 分", text(student.get(f"/student?year={year}")))
+        self.assertIn("班级工作小组初审 +2.40 分", text(student.get(f"/student?year={year}")))
 
         # v14：公示完整性守卫要求"在册学生要么建档、要么登记豁免"。
         # 本演示只为 S001/S002 建了网页账号，S006-S010 无账号可录分，由管理员登记不参评豁免。

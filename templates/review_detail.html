@@ -7,7 +7,7 @@
   <div class="side-stack">
     <section class="panel">
       <div class="section-head"><h2>申报详情</h2></div>
-      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div><div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>班级初审分</dt><dd>{{ item.initial_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>
+      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div><div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>班级工作小组初审分</dt><dd>{{ item.initial_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>
       {% if item.rule_key == 'paper' %}<div><dt>论文题目</dt><dd>{{ item.paper_title or '—' }}</dd></div><div><dt>通讯作者</dt><dd>{{ '是' if item.is_corresponding else '否' }}</dd></div>{% endif %}</dl>
       <h3>申报细节</h3><p class="preserve">{{ item.details }}</p>
       {% if item.notes %}<h3>填报说明</h3><p class="preserve">{{ item.notes }}</p>{% endif %}
@@ -55,7 +55,7 @@
         {{ hidden(csrf) }}
         <label>审核意见<textarea name="opinion" rows="3" maxlength="2000" placeholder="驳回时须说明补正要求"></textarea></label>
         {% if account.actor == 'initial' %}<label>初审给分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ ai.suggested_score|number if ai else '' }}" placeholder="通过时必填，将流转至终审并告知学生"></label>{% endif %}
-        {% if account.actor == 'final' %}<label>终审核定分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ item.initial_score|number if item.initial_score is not none else (ai.suggested_score|number if ai else '') }}" placeholder="通过时必填，默认班级初审分"></label>{% endif %}
+        {% if account.actor == 'final' %}<label>终审核定分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ item.initial_score|number if item.initial_score is not none else (ai.suggested_score|number if ai else '') }}" placeholder="通过时必填，默认班级工作小组初审分"></label>{% endif %}
         <div class="actions"><button type="submit" class="button primary" name="decision" value="pass">审核通过</button><button type="submit" class="button danger-outline" name="decision" value="return">驳回</button></div>
       </form>
     </section>

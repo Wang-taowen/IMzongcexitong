@@ -40,3 +40,16 @@ if (projectSelect && paperFields) {
   projectSelect.addEventListener("change", syncPaperFields);
   syncPaperFields();
 }
+
+// 辅导员与院系终审为全系范围，不绑定班级；班级字段仅班级工作小组初审可见。
+const staffRole = document.querySelector("select[name=role]");
+const classBinding = document.querySelector("[data-class-binding]");
+if (staffRole && classBinding) {
+  const syncClassBinding = () => {
+    const isInitial = staffRole.value === "initial";
+    classBinding.hidden = !isInitial;
+    classBinding.querySelector("select").disabled = !isInitial;
+  };
+  staffRole.addEventListener("change", syncClassBinding);
+  syncClassBinding();
+}

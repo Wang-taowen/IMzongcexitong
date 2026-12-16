@@ -17,7 +17,7 @@ import scoring
 
 
 ROLE_NAMES = {
-    "student": "学生", "initial": "班级初审", "counselor": "辅导员监督",
+    "student": "学生", "initial": "班级工作小组初审", "counselor": "辅导员监督",
     "final": "院系终审", "admin": "系统管理员",
 }
 REVIEWERS = {"initial", "counselor", "final"}
@@ -574,7 +574,7 @@ def create_app(config=None):
                 procedure, field, message = {
                     "withdraw": ("withdraw_item", "item_id", "条目已撤销。"),
                     "remove": ("remove_evidence", "evidence_id", "材料已移除。"),
-                    "submit": ("submit_form", None, "提交成功，等待班级初审。"),
+                    "submit": ("submit_form", None, "提交成功，等待班级工作小组初审。"),
                     "reopen": ("reopen_form", None, "原表已撤回为草稿。"),
                 }[action]
                 if field:
