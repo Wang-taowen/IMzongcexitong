@@ -730,6 +730,27 @@ def create_app(config=None):
         return render_template("analytics.html", title="测评统计", years=years, year=year, ranking=ranking,
                                distribution=distribution, stats=stats, classes=classes, class_id=class_id)
 
+    def evidence_texts(item_id):
+        """证明材料全文（PDF/DOCX/TXT）供 AI 初审阅读；图片等无法提取的格式只留文件名。"""
+        texts, total = [], 0
+        try:
+            sets = call("read_review_item", item_id)
+        except connector.Error:
+            return texts
+        for row in sets[1] if len(sets) > 1 else []:
+            if not row["active"] or total >= 24000:
+                continue
+            try:
+                body = call("read_evidence", row["evidence_id"])[0][0]["file_body"]
+            except connector.Error:
+                continue
+            text = scoring.extract_text(row["file_name"], body)[:8000]
+            text = text[:24000 - total]
+            if text.strip():
+                texts.append({"name": row["file_name"], "text": text})
+                total += len(text)
+        return texts
+
     @app.post("/review/<int:item_id>/ai")
     @require(*REVIEWERS)
     def review_ai(item_id):
@@ -737,7 +758,9 @@ def create_app(config=None):
             context_rows = call("web_ai_context", item_id)[0]
             if not context_rows:
                 abort(404)
-            draft = scoring.generate(context_rows[0])
+            context = context_rows[0]
+            context["evidence_texts"] = evidence_texts(item_id)
+            draft = scoring.generate(context)
             extracted = draft.get("extracted", {})
             call("web_save_ai_draft", item_id, draft["source"], draft["model"], draft["prompt_version"],
                  draft.get("rule_key"), extracted.get("subtype"), extracted.get("author_rank"),
