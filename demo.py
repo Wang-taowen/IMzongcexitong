@@ -21,7 +21,7 @@ DEMO_USERS = {
     "student": ("sa_demo_s001", "sa_student"),
     "initial": ("sa_demo_initial1", "sa_reviewer"),
     "counselor": ("sa_demo_counselor", "sa_reviewer"),
-    "final": ("sa_demo_final", "sa_reviewer"),
+    "final": ("sa_demo_final", "sa_reviewer sa_publisher"),
     "publisher": ("sa_demo_publisher", "sa_publisher"),
     "analyst": ("sa_demo_analyst", "sa_analyst"),
     # 管理员仅供 SQL 客户端与测试直连：web_profile 没有管理员绑定，
@@ -77,11 +77,13 @@ def install_demo(client, port, state):
         if result.returncode:
             raise RuntimeError(f"{name} 导入失败。\n{result.stderr.decode('utf-8', errors='replace')}")
     with root_connection(port, state["root_password"]) as connection, connection.cursor() as cursor:
-        for actor, (username, role) in DEMO_USERS.items():
+        for actor, (username, roles) in DEMO_USERS.items():
             password = state["passwords"][actor]
             cursor.execute(f"CREATE USER '{username}'@'localhost' IDENTIFIED BY %s", (password,))
-            cursor.execute(f"GRANT '{role}' TO '{username}'@'localhost'")
-            cursor.execute(f"SET DEFAULT ROLE '{role}' TO '{username}'@'localhost'")
+            for role in roles.split():
+                cursor.execute(f"GRANT '{role}' TO '{username}'@'localhost'")
+            cursor.execute("SET DEFAULT ROLE " + ", ".join(f"'{r}'" for r in roles.split())
+                           + f" TO '{username}'@'localhost'")
         for host in ("localhost", "127.0.0.1"):
             cursor.execute(f"CREATE USER 'sa_web_admin'@'{host}' IDENTIFIED BY %s", (state["passwords"]["web_admin"],))
             cursor.execute(f"GRANT CREATE USER ON *.* TO 'sa_web_admin'@'{host}'")
@@ -181,7 +183,7 @@ def start_mysql(runtime, server_bin, client_bin):
                 "DEMO_ACCOUNTS": {
                     actor: (username, state["passwords"][actor])
                     for actor, (username, _) in DEMO_USERS.items()
-                    if not actor.endswith("_other") and actor != "admin"
+                    if not actor.endswith("_other") and actor not in ("admin", "publisher", "analyst")
                 },
             }
         finally:

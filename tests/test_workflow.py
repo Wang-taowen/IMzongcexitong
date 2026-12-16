@@ -49,8 +49,6 @@ class AssessmentWorkflow(unittest.TestCase):
         initial = login(app, "initial")
         counselor = login(app, "counselor")
         final = login(app, "final")
-        publisher = login(app, "publisher")
-        analyst = login(app, "analyst")
         secrets = json.loads((directory / "local-state.json").read_text())["passwords"]
         initial_other = login(app, credentials={
             "username": "sa_demo_initial2", "password": secrets["initial_other"]})
@@ -132,15 +130,16 @@ class AssessmentWorkflow(unittest.TestCase):
         finally:
             admin.close()
 
-        self.assertIn("已结束该学年", text(post(publisher, "/publication/close", {"year": year, "confirm": "yes"})))
-        self.assertIn("结果已公示", text(post(publisher, "/publication/publish", {"year": year, "confirm": "yes"})))
+        # v20：公示操作归院系终审；统计视图归学生视角。
+        self.assertIn("已结束该学年", text(post(final, "/publication/close", {"year": year, "confirm": "yes"})))
+        self.assertIn("结果已公示", text(post(final, "/publication/publish", {"year": year, "confirm": "yes"})))
 
         page = text(student.get(f"/student/results?year={year}"))
         self.assertIn("106.40", page)
         self.assertIn("优秀", page)
         self.assertIn("年级第 1 名", page)
         self.assertIn("10.40", page)  # B2 = 2.4 + 5 + 3
-        self.assertIn("106.40", text(analyst.get(f"/analytics?year={year}")))
+        self.assertIn("106.40", text(student.get(f"/analytics?year={year}")))
 
 
 if __name__ == "__main__":

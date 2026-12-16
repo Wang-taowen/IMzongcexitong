@@ -18,8 +18,7 @@ import scoring
 
 ROLE_NAMES = {
     "student": "学生", "initial": "班级初审", "counselor": "辅导员监督",
-    "final": "院系终审", "analyst": "统计分析员", "publisher": "公示管理员",
-    "admin": "系统管理员",
+    "final": "院系终审", "admin": "系统管理员",
 }
 REVIEWERS = {"initial", "counselor", "final"}
 STATUSES = {
@@ -228,7 +227,7 @@ def create_app(config=None):
                 ):
                     return Account(username, password, actor, person["name"], person["person_id"],
                                    person["class_id"], monotonic() + SESSION_SECONDS)
-            for actor in ("publisher", "analyst", "admin"):
+            for actor in ("admin",):
                 if f"sa_{actor}" in roles:
                     return Account(username, password, actor, ROLE_NAMES[actor], username,
                                    None, monotonic() + SESSION_SECONDS)
@@ -237,19 +236,23 @@ def create_app(config=None):
             connection.close()
 
     ACCOUNT_HOSTS = ("localhost", "127.0.0.1")
-    STAFF_ROLES = {"initial": "sa_reviewer", "counselor": "sa_reviewer", "final": "sa_reviewer",
-                   "publisher": "sa_publisher", "analyst": "sa_analyst", "admin": "sa_admin"}
+    STAFF_ROLES = {"initial": ("sa_reviewer",), "counselor": ("sa_reviewer",),
+                   "final": ("sa_reviewer", "sa_publisher"), "admin": ("sa_admin",)}
 
     def admin_connect():
         if not app.config["ADMIN_MYSQL_USER"]:
             abort(503, "服务器未配置账号管理连接。")
         return connect(app.config["ADMIN_MYSQL_USER"], app.config["ADMIN_MYSQL_PASSWORD"])
 
-    def create_mysql_account(connection, username, password, role):
+    def create_mysql_account(connection, username, password, roles):
+        if isinstance(roles, str):
+            roles = (roles,)
         for host in ACCOUNT_HOSTS:
             execute(connection, "CREATE USER %s@%s IDENTIFIED BY %s", (username, host, password))
-            execute(connection, "GRANT %s TO %s@%s", (role, username, host))
-            execute(connection, "SET DEFAULT ROLE %s TO %s@%s", (role, username, host))
+            for role in roles:
+                execute(connection, "GRANT %s TO %s@%s", (role, username, host))
+            execute(connection, "SET DEFAULT ROLE " + ", ".join(f"'{role}'" for role in roles)
+                    + " TO %s@%s", (username, host))
 
     def drop_mysql_account(connection, username):
         for host in ACCOUNT_HOSTS:
@@ -457,8 +460,7 @@ def create_app(config=None):
     @app.get("/")
     @require()
     def home():
-        destinations = {"student": "student_workspace", "publisher": "publication", "analyst": "analytics",
-                        "admin": "admin_console"}
+        destinations = {"student": "student_workspace", "admin": "admin_console"}
         return redirect(url_for(destinations.get(g.account.actor, "review")))
 
     def choose_year(prefer_published=False):
@@ -683,7 +685,7 @@ def create_app(config=None):
         return response
 
     @app.get("/publication")
-    @require("publisher")
+    @require("final")
     def publication():
         years, year = choose_year()
         stats = query("SELECT * FROM project_submission_statistics WHERE year_id = %s ORDER BY project_id",
@@ -693,7 +695,7 @@ def create_app(config=None):
                                                     < year["deadline_at"]))
 
     @app.post("/publication/<action>")
-    @require("publisher")
+    @require("final")
     def publication_action(action):
         year = form_year()
         procedures = {"close": ("web_close_submissions", "已结束该学年的申报。"),
@@ -712,7 +714,7 @@ def create_app(config=None):
         return redirect(url_for("publication", year=year), code=303)
 
     @app.get("/analytics")
-    @require("analyst")
+    @require("student")
     def analytics():
         years, year = choose_year(prefer_published=True)
         class_id = request.args.get("class_id", "")

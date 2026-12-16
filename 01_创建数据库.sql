@@ -2086,9 +2086,9 @@ HAVING COUNT(*) > 1;
 
 CREATE ROLE IF NOT EXISTS 'sa_student', 'sa_reviewer', 'sa_analyst', 'sa_publisher', 'sa_admin';
 GRANT SELECT ON student_assessment.available_projects TO 'sa_student', 'sa_reviewer';
-GRANT SELECT ON student_assessment.published_results TO 'sa_analyst';
-GRANT SELECT ON student_assessment.class_result_distribution TO 'sa_analyst';
-GRANT SELECT ON student_assessment.project_submission_statistics TO 'sa_analyst';
+GRANT SELECT ON student_assessment.published_results TO 'sa_analyst', 'sa_student';
+GRANT SELECT ON student_assessment.class_result_distribution TO 'sa_analyst', 'sa_student';
+GRANT SELECT ON student_assessment.project_submission_statistics TO 'sa_analyst', 'sa_student';
 GRANT SELECT ON student_assessment.class_progress_stats TO 'sa_analyst';
 GRANT EXECUTE ON PROCEDURE student_assessment.save_form TO 'sa_student';
 GRANT EXECUTE ON PROCEDURE student_assessment.reopen_form TO 'sa_student';
