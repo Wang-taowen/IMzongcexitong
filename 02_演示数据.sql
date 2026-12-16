@@ -96,16 +96,11 @@ CALL add_evidence('2025-2026',@s006_item,'竞赛获奖证书.txt',_binary 'Synth
 CALL submit_form('2025-2026');
 UPDATE student SET login_name = 'sa_demo_s006' WHERE student_id = 'S006';
 
--- 三级审核：班级初审 → 辅导员复审 → 院系终审。
+-- 两级审核：班级初审给分 → 院系终审；辅导员人在环外监督。
 UPDATE reviewer SET login_name = @demo_operator WHERE reviewer_id = 1;
-CALL review_item(@s001_item,'pass',NULL,NULL);
-CALL review_item(@s006_item,'pass',NULL,NULL);
+CALL review_item(@s001_item,'pass',NULL,2.4);
+CALL review_item(@s006_item,'pass',NULL,0.67);
 UPDATE reviewer SET login_name = 'sa_demo_initial1' WHERE reviewer_id = 1;
-
-UPDATE reviewer SET login_name = @demo_operator WHERE reviewer_id = 3;
-CALL review_item(@s001_item,'pass',NULL,NULL);
-CALL review_item(@s006_item,'pass',NULL,NULL);
-UPDATE reviewer SET login_name = 'sa_demo_counselor' WHERE reviewer_id = 3;
 
 UPDATE reviewer SET login_name = @demo_operator WHERE reviewer_id = 4;
 CALL review_item(@s001_item,'pass',NULL,2.4);

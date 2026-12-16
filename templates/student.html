@@ -23,7 +23,7 @@
 <ol class="stepper" aria-label="申报流程">
   <li class="step {{ 'done' if form else ('active' if can_edit else '') }}"><div><strong>创建填报表</strong></div></li>
   <li class="step {{ 'done' if submitted else ('active' if form and form.status == 'draft' and not has_items else '') }}"><div><strong>添加条目与材料</strong></div></li>
-  <li class="step {{ 'done' if submitted else ('active' if form and form.status == 'draft' and has_items else '') }}"><div><strong>提交三级审核</strong></div></li>
+  <li class="step {{ 'done' if submitted else ('active' if form and form.status == 'draft' and has_items else '') }}"><div><strong>提交审核</strong></div></li>
 </ol>
 {% endif %}
 <div class="workspace-grid">
@@ -41,7 +41,7 @@
       <div class="item-list">
       {% for item in items %}
         <article class="item-row">
-          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}{% for file in attachments.get(item.item_id, []) %}<small class="file-tag">▤ {{ file.file_name }}</small>{% endfor %}</div></div>
+          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.initial_score is not none %} · 班级初审 +{{ item.initial_score | number }} 分{% endif %}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}{% for file in attachments.get(item.item_id, []) %}<small class="file-tag">▤ {{ file.file_name }}</small>{% endfor %}</div></div>
           {{ badge(item.status) }}
           {% if can_edit and item.item_id in draft %}<a class="text-link" href="{{ url_for('student_workspace', year=year.year_id, edit=item.item_id, _anchor='edit-item') }}">编辑</a>{% endif %}
           {% if item.return_reason %}<p class="return-reason">第 {{ item.returned_in_round }} 轮驳回意见 · {{ item.return_reason }}</p>{% endif %}
@@ -117,7 +117,8 @@
     </section>
     <section class="panel journey">
       <div class="section-head"><div><h2>审核流程</h2></div></div>
-      <ol><li>学生提交</li><li>班级初审</li><li>辅导员复审</li><li>院系终审</li><li>结果公示</li></ol>
+      <ol><li>学生提交</li><li>班级初审给分</li><li>院系终审</li><li>结果公示</li></ol>
+      <p class="muted">辅导员全程监督，可提异议，不参与审批。</p>
     </section>
   </aside>
 </div>

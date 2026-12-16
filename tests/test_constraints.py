@@ -90,12 +90,14 @@ class ConstraintAuditTests(unittest.TestCase):
             self.call(self.student, "save_item", YEAR, None, 104, "竞赛丙", 2, "2026-10-12", None, None)
         self.assertIn("申报条数已达上限", str(ctx.exception))
         self.call(self.student, "submit_form", YEAR)
-        for item in (i1, i2):
-            self.call(self.initial, "review_item", item, "pass", None, None)
-            self.call(self.counselor, "review_item", item, "pass", None, None)
+        for item, score in ((i1, 3.5), (i2, 3)):
+            self.call(self.initial, "review_item", item, "pass", None, score)
+        with self.assertRaises(connector.Error) as ctx:
+            self.call(self.counselor, "review_item", i1, "pass", None, 3.5)
+        self.assertIn("辅导员为监督角色，不参与审批", str(ctx.exception))
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.final, "review_item", i1, "pass", None, 4)
-        self.assertIn("终审核定分须介于零与申报分之间", str(ctx.exception))
+        self.assertIn("通过时须给分，且介于零与申报分之间", str(ctx.exception))
         self.call(self.final, "review_item", i1, "pass", None, 3.5)
         self.call(self.final, "review_item", i2, "pass", None, 3)
         rows = self.query(self.root, "SELECT final_score FROM application_item WHERE item_id IN (%s, %s)", (i1, i2))
@@ -445,11 +447,9 @@ class ConstraintAuditTests(unittest.TestCase):
         with self.assertRaises(connector.Error) as ctx:
             self.call(self.admin, "admin_reinstate_item", i2, "非驳回条目")
         self.assertIn("只有被驳回的条目可恢复", str(ctx.exception))
-        # 恢复后照常走完三级审核；同一轮同一阶段产生 revision=2 的审核记录。
-        self.call(self.initial, "review_item", i1, "pass", None, None)
-        self.call(self.initial, "review_item", i2, "pass", None, None)
-        self.call(self.counselor, "review_item", i1, "pass", None, None)
-        self.call(self.counselor, "review_item", i2, "pass", None, None)
+        # 恢复后照常走完两级审核；同一轮同一阶段产生 revision=2 的审核记录。
+        self.call(self.initial, "review_item", i1, "pass", None, 3.5)
+        self.call(self.initial, "review_item", i2, "pass", None, 3)
         self.call(self.final, "review_item", i1, "pass", None, 3.5)
         self.call(self.final, "review_item", i2, "pass", None, 3)
         cols, rows = self.call(self.initial, "read_review_item", i1)[2]

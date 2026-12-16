@@ -323,8 +323,11 @@ CREATE TABLE application_item (
         COMMENT '通讯作者占位（派生不落盘）：非通讯或已撤销为 NULL',
     status ENUM('draft','initial_pending','counselor_pending','final_pending',
                 'returned','approved','withdrawn') NOT NULL DEFAULT 'draft',
+    -- v19：班级初审通过时给分，作为流转至终审的分数并呈现给学生；辅导员改为环外监督。
+    initial_score DECIMAL(10,2) NULL COMMENT '班级初审给分（初审通过时填写）',
     final_score DECIMAL(10,2) NULL,
-    CHECK (claimed_score >= 0 AND (final_score IS NULL OR final_score >= 0)),
+    CHECK (claimed_score >= 0 AND (final_score IS NULL OR final_score >= 0)
+           AND (initial_score IS NULL OR initial_score >= 0)),
     CHECK (is_corresponding IS NULL OR is_corresponding IN (0,1)),
     CHECK (paper_title IS NULL OR CHAR_LENGTH(TRIM(paper_title)) > 0),
     KEY (form_id, status),
@@ -374,12 +377,25 @@ CREATE TABLE review_record (
     approved_score DECIMAL(10,2) NULL,
     UNIQUE (item_id, round_no, stage, revision),
     CHECK (round_no > 0 AND
-      ((stage = 'final' AND decision = 'pass' AND approved_score IS NOT NULL AND approved_score >= 0)
-       OR ((stage <> 'final' OR decision <> 'pass') AND approved_score IS NULL))),
+      ((stage IN ('initial','final') AND decision = 'pass' AND approved_score IS NOT NULL AND approved_score >= 0)
+       OR ((stage NOT IN ('initial','final') OR decision <> 'pass') AND approved_score IS NULL))),
     KEY (reviewer_id, reviewed_at),
     FOREIGN KEY (item_id) REFERENCES application_item(item_id),
     FOREIGN KEY (reviewer_id) REFERENCES reviewer(reviewer_id)
 ) COMMENT='审核记录（审核时看到的快照见 review_snapshot_item / review_snapshot_evidence）';
+
+-- v19：辅导员环外监督异议。不阻断流程，供初审/终审参考。
+CREATE TABLE supervision_note (
+    note_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    item_id BIGINT UNSIGNED NOT NULL,
+    reviewer_id INT UNSIGNED NOT NULL,
+    note TEXT NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CHECK (CHAR_LENGTH(TRIM(note)) > 0),
+    KEY (item_id, created_at),
+    FOREIGN KEY (item_id) REFERENCES application_item(item_id),
+    FOREIGN KEY (reviewer_id) REFERENCES reviewer(reviewer_id)
+) COMMENT='辅导员监督异议（人在环外，只标记不审批）';
 
 -- 审核时的申报快照：每次审核一行，记录审核人当时看到的项目、细节、申报分和日期。
 -- 不设 project_id 外键：历史快照不随主数据变化。
@@ -670,7 +686,7 @@ BEGIN
     IF v_form IS NULL OR v_status <> 'submitted' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有已提交表单可撤回';
     END IF;
-    UPDATE application_item SET status = 'draft', final_score = NULL
+    UPDATE application_item SET status = 'draft', final_score = NULL, initial_score = NULL
     WHERE form_id = v_form AND status <> 'withdrawn';
     UPDATE application_form SET status = 'draft', modified_at = UTC_TIMESTAMP(6) WHERE form_id = v_form;
     COMMIT;
@@ -824,7 +840,8 @@ BEGIN
     ) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请补齐必需的证明材料';
     END IF;
-    UPDATE application_item SET status = 'initial_pending' WHERE form_id = v_form AND status = 'draft';
+    UPDATE application_item SET status = 'initial_pending', initial_score = NULL, final_score = NULL
+    WHERE form_id = v_form AND status = 'draft';
     UPDATE application_form SET status = 'submitted', round_no = round_no + 1,
         submitted_at = UTC_TIMESTAMP(6), modified_at = UTC_TIMESTAMP(6)
     WHERE form_id = v_form;
@@ -897,6 +914,10 @@ BEGIN
     END;
     START TRANSACTION;
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
+    -- v19：辅导员人在环外，只监督不审批。
+    IF v_stage = 'counselor' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '辅导员为监督角色，不参与审批';
+    END IF;
     IF v_year_status NOT IN ('open','review') OR v_item_status <> CONCAT(v_stage, '_pending') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '当前状态不能由该角色审核';
     END IF;
@@ -908,13 +929,17 @@ BEGIN
     SELECT p.score_cap, p.total_cap INTO v_item_cap, v_total_cap
     FROM application_item i JOIN assessment_project p USING (project_id)
     WHERE i.item_id = p_item;
-    IF v_stage = 'final' AND p_decision = 'pass' THEN
+    IF p_decision = 'pass' THEN
         IF p_final_score IS NULL OR p_final_score < 0 OR p_final_score > v_claim THEN
-            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '终审核定分须介于零与申报分之间';
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '通过时须给分，且介于零与申报分之间';
         END IF;
         IF p_final_score > v_item_cap THEN
-            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '终审核定分不能超过单项封顶分';
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '给分不能超过单项封顶分';
         END IF;
+    ELSEIF p_final_score IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有通过时填写分数';
+    END IF;
+    IF v_stage = 'final' AND p_decision = 'pass' THEN
         -- 锁定同表单全部条目，串行化终审核定，防止并发终审绕过项目总上限校验
         SELECT MIN(item_id) INTO v_locked FROM application_item
         WHERE form_id = (SELECT form_id FROM application_item WHERE item_id = p_item)
@@ -928,8 +953,8 @@ BEGIN
         IF v_total_cap IS NOT NULL AND v_sum + p_final_score > v_total_cap THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '该项目核定分合计将超过总上限';
         END IF;
-    ELSEIF p_final_score IS NOT NULL THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有终审通过时填写核定分';
+    ELSEIF p_decision <> 'pass' AND p_final_score IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '只有通过时填写分数';
     END IF;
     -- v14 G3：同一轮同一阶段的再次决定（管理员恢复条目后）revision 取最大值 +1；
     -- 正常流程首次决定 revision=1，与旧版行为一致。
@@ -952,10 +977,12 @@ BEGIN
     SELECT v_review, evidence_id FROM evidence WHERE item_id = p_item AND active;
     UPDATE application_item SET
         status = CASE WHEN p_decision = 'return' THEN 'returned'
-                      WHEN v_stage = 'initial' THEN 'counselor_pending'
-                      WHEN v_stage = 'counselor' THEN 'final_pending'
+                      WHEN v_stage = 'initial' THEN 'final_pending'
                       ELSE 'approved' END,
-        final_score = p_final_score
+        initial_score = CASE WHEN p_decision = 'return' THEN NULL
+                             WHEN v_stage = 'initial' THEN p_final_score
+                             ELSE initial_score END,
+        final_score = IF(v_stage = 'final' AND p_decision = 'pass', p_final_score, NULL)
     WHERE item_id = p_item;
     COMMIT;
 END$$
@@ -979,7 +1006,7 @@ BEGIN
     CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
     INSERT INTO privacy_access_log(reviewer_id, item_id) VALUES(v_reviewer, p_item);
     SELECT i.item_id, f.year_id, f.student_id, s.student_name, f.notes, p.project_name, p.rule_key,
-           i.details, i.claimed_score, i.occurred_on, i.status, f.round_no, i.final_score,
+           i.details, i.claimed_score, i.occurred_on, i.status, f.round_no, i.initial_score, i.final_score,
            i.paper_title, i.is_corresponding
     FROM application_item i JOIN application_form f USING (form_id)
     JOIN student s USING (student_id) JOIN assessment_project p USING (project_id)
@@ -993,6 +1020,9 @@ BEGIN
     )) ORDER BY e.evidence_id;
     SELECT review_id, reviewer_id, stage, round_no, revision, reviewed_at, decision, opinion, approved_score
     FROM review_record WHERE item_id = p_item ORDER BY review_id;
+    SELECT n.note_id, n.reviewer_id, r.reviewer_name, n.note, n.created_at
+    FROM supervision_note n JOIN reviewer r USING (reviewer_id)
+    WHERE n.item_id = p_item ORDER BY n.note_id;
     COMMIT;
 END$$
 
@@ -1142,7 +1172,8 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '当前数据库账号未绑定审核人员';
     END IF;
     SELECT i.item_id, f.form_id, a.class_id, f.student_id, p.project_name,
-           i.status, f.round_no, f.submitted_at
+           i.status, f.round_no, f.submitted_at, i.initial_score, i.final_score,
+           (SELECT COUNT(*) FROM supervision_note n WHERE n.item_id = i.item_id) AS note_count
     FROM student_year_assessment a
     JOIN application_form f ON f.student_id = a.student_id AND f.year_id = a.year_id
     JOIN application_item i USING (form_id)
@@ -1163,7 +1194,7 @@ BEGIN
     SELECT f.form_id, f.status, f.round_no, f.submitted_at, f.modified_at
     FROM student s JOIN application_form f USING (student_id)
     WHERE s.login_name = SUBSTRING_INDEX(USER(), '@', 1) AND f.year_id = p_year;
-    SELECT i.item_id, i.project_id, i.status, i.final_score, i.paper_title, i.is_corresponding,
+    SELECT i.item_id, i.project_id, i.status, i.initial_score, i.final_score, i.paper_title, i.is_corresponding,
            r.round_no AS returned_in_round, r.opinion AS return_reason
     FROM student s JOIN application_form f USING (student_id)
     JOIN application_item i USING (form_id)
@@ -1785,7 +1816,7 @@ BEGIN
     IF v_decision IS NULL OR v_decision <> 'return' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '最后一条审核记录不是驳回，无法恢复';
     END IF;
-    SET v_new_status = CONCAT(v_stage, '_pending');
+    SET v_new_status = IF(v_stage = 'counselor', 'final_pending', CONCAT(v_stage, '_pending'));
     UPDATE application_item SET status = v_new_status WHERE item_id = p_item;
     INSERT INTO admin_operation_log(operator_login, action, target_id, detail)
     VALUES (SUBSTRING_INDEX(USER(), '@', 1), 'reinstate_item', v_year,

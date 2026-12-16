@@ -1,18 +1,18 @@
 {% extends 'base.html' %}
 {% from 'components.html' import badge, blank %}
 {% block body %}
-<div class="page-heading"><h1>审核工作台</h1><p>{{ role_names[account.actor] }}{% if account.class_id %} · {{ account.class_id }}{% endif %} · 查看和处理分配范围内的测评条目。</p></div>
+<div class="page-heading"><h1>{{ '监督工作台' if supervisor else '审核工作台' }}</h1><p>{{ role_names[account.actor] }}{% if account.class_id %} · {{ account.class_id }}{% endif %} · {{ '人在环外：浏览范围内全部申报与给分，可提监督异议，不参与审批。' if supervisor else '查看和处理分配范围内的测评条目。' }}</p></div>
 <div class="metrics">
-  {% for key, label, icon in [('pending','待我审核','◷'),('returned','已驳回','↶'),('completed','终审通过','✓')] %}
+  {% for key, label, icon in ([('all','范围内条目','▤'),('flagged','有异议','!')] if supervisor else [('pending','待我审核','◷'),('returned','已驳回','↶'),('completed','终审通过','✓')]) %}
   <div class="metric"><span class="metric-icon" aria-hidden="true">{{ icon }}</span><div><small>{{ label }}</small><strong>{{ buckets[key]|length }}</strong></div></div>
   {% endfor %}
 </div>
 <section class="panel">
   <div class="section-head"><div><h2>申报队列</h2></div></div>
-  <div class="tabs" aria-label="按状态筛选">{% for key, label in [('pending','待我审核'),('returned','已驳回'),('completed','终审通过'),('all','全部')] %}<a class="{{ 'selected' if selected == key }}" href="{{ url_for('review', year=year.year_id if year else None, filter=key) }}">{{ label }}<span class="tab-count">{{ buckets[key]|length }}</span></a>{% endfor %}</div>
+  <div class="tabs" aria-label="按状态筛选">{% for key, label in ([('all','全部'),('flagged','有异议')] if supervisor else [('pending','待我审核'),('returned','已驳回'),('completed','终审通过'),('all','全部')]) %}<a class="{{ 'selected' if selected == key }}" href="{{ url_for('review', year=year.year_id if year else None, filter=key) }}">{{ label }}<span class="tab-count">{{ buckets[key]|length }}</span></a>{% endfor %}</div>
   {% if buckets[selected] %}
-  <div class="table-scroll"><table><thead><tr><th>条目 / 项目</th><th>学生</th><th>提交时间</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{% for row in buckets[selected] %}<tr><td><strong>{{ row.project_name }}</strong><small>#{{ row.item_id }} · 第 {{ row.round_no }} 轮</small></td><td><strong>{{ row.student_id }}</strong><small>{{ row.class_id }}</small></td><td>{{ row.submitted_at | date_cn }}</td><td>{{ badge(row.status) }}</td><td><a class="text-link" href="{{ url_for('review_detail', item_id=row.item_id) }}">审核 <span aria-hidden="true">→</span></a></td></tr>{% endfor %}</tbody></table></div>
+  <div class="table-scroll"><table><thead><tr><th>条目 / 项目</th><th>学生</th><th>提交时间</th><th>初审分</th><th>核定分</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>{% for row in buckets[selected] %}<tr><td><strong>{{ row.project_name }}</strong><small>#{{ row.item_id }} · 第 {{ row.round_no }} 轮</small></td><td><strong>{{ row.student_id }}</strong><small>{{ row.class_id }}</small></td><td>{{ row.submitted_at | date_cn }}</td><td>{{ row.initial_score|number if row.initial_score is not none else '—' }}</td><td>{{ row.final_score|number if row.final_score is not none else '—' }}</td><td>{{ badge(row.status) }}{% if row.note_count %}<span class="tag">异议 {{ row.note_count }}</span>{% endif %}</td><td><a class="text-link" href="{{ url_for('review_detail', item_id=row.item_id) }}">{{ '查看' if supervisor else '审核' }} <span aria-hidden="true">→</span></a></td></tr>{% endfor %}</tbody></table></div>
   {% else %}{{ blank('此筛选下没有记录', '可以切换状态或学年查看其他申报。') }}{% endif %}
 </section>
 {% endblock %}

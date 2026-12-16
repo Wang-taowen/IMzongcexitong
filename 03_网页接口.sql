@@ -69,6 +69,36 @@ BEGIN
     UPDATE academic_year SET status = 'open' WHERE year_id = p_year;
     COMMIT;
 END$$
+-- v19：辅导员环外监督异议。只标记不审批，不阻断流程。
+CREATE PROCEDURE web_supervision_note(IN p_item BIGINT UNSIGNED, IN p_note TEXT)
+BEGIN
+    DECLARE v_reviewer, v_round INT UNSIGNED;
+    DECLARE v_stage, v_year_status VARCHAR(16);
+    DECLARE v_item_status VARCHAR(24);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        IF @sa_denial_reason IS NOT NULL THEN
+            INSERT INTO access_denied_log(login_name, item_id, evidence_id, reason)
+            VALUES (SUBSTRING_INDEX(USER(), '@', 1), @sa_denial_item, @sa_denial_evidence, @sa_denial_reason);
+            SET @sa_denial_item = NULL, @sa_denial_evidence = NULL, @sa_denial_reason = NULL;
+        END IF;
+        RESIGNAL;
+    END;
+    START TRANSACTION;
+    CALL lock_review_item(p_item, v_reviewer, v_stage, v_item_status, v_round, v_year_status);
+    IF v_stage <> 'counselor' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '仅辅导员可提监督异议';
+    END IF;
+    IF v_item_status = 'withdrawn' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '已撤销条目不可提异议';
+    END IF;
+    IF p_note IS NULL OR CHAR_LENGTH(TRIM(p_note)) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '请填写异议内容';
+    END IF;
+    INSERT INTO supervision_note(item_id, reviewer_id, note) VALUES (p_item, v_reviewer, TRIM(p_note));
+    COMMIT;
+END$$
 DELIMITER ;
 
 GRANT SELECT ON student_assessment.web_years TO 'sa_student', 'sa_reviewer', 'sa_analyst', 'sa_publisher';
@@ -77,4 +107,5 @@ GRANT EXECUTE ON PROCEDURE student_assessment.web_profile TO 'sa_student', 'sa_r
 GRANT EXECUTE ON PROCEDURE student_assessment.web_draft TO 'sa_student';
 GRANT EXECUTE ON PROCEDURE student_assessment.web_close_submissions TO 'sa_publisher';
 GRANT EXECUTE ON PROCEDURE student_assessment.web_open_submissions TO 'sa_publisher', 'sa_admin';
+GRANT EXECUTE ON PROCEDURE student_assessment.web_supervision_note TO 'sa_reviewer';
 

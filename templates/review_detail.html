@@ -1,13 +1,13 @@
 {% extends 'base.html' %}
 {% from 'components.html' import badge, blank, hidden %}
 {% block body %}
-<a class="text-link back-link" href="{{ url_for('review', year=item.year_id) }}">← 返回审核队列</a>
+<a class="text-link back-link" href="{{ url_for('review', year=item.year_id) }}">← {{ '返回监督队列' if supervisor else '返回审核队列' }}</a>
 <div class="page-heading"><h1>{{ item.project_name }}</h1><p>条目 #{{ item.item_id }} · {{ item.year_id }} 学年 · 第 {{ item.round_no }} 轮 · {{ badge(item.status) }}</p></div>
 <div class="workspace-grid">
   <div class="side-stack">
     <section class="panel">
       <div class="section-head"><h2>申报详情</h2></div>
-      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div><div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>
+      <dl class="fact-grid"><div><dt>申报学生</dt><dd>{{ item.student_name }} · {{ item.student_id }}</dd></div><div><dt>发生日期</dt><dd>{{ item.occurred_on }}</dd></div><div><dt>申报分值</dt><dd>{{ item.claimed_score|number }}</dd></div><div><dt>班级初审分</dt><dd>{{ item.initial_score|number }}</dd></div><div><dt>核定分值</dt><dd>{{ item.final_score|number }}</dd></div>
       {% if item.rule_key == 'paper' %}<div><dt>论文题目</dt><dd>{{ item.paper_title or '—' }}</dd></div><div><dt>通讯作者</dt><dd>{{ '是' if item.is_corresponding else '否' }}</dd></div>{% endif %}</dl>
       <h3>申报细节</h3><p class="preserve">{{ item.details }}</p>
       {% if item.notes %}<h3>填报说明</h3><p class="preserve">{{ item.notes }}</p>{% endif %}
@@ -18,8 +18,19 @@
     </section>
     <section class="panel">
       <div class="section-head"><div><h2>审核历史</h2></div></div>
-      {% if history %}<ol class="history">{% for row in history %}<li><div><strong>{{ role_names[row.stage] }}</strong> {{ badge(row.decision) }}<small>第 {{ row.round_no }} 轮 · {{ row.reviewed_at|date_cn }}</small>{% if row.opinion %}<p class="preserve">{{ row.opinion }}</p>{% endif %}{% if row.approved_score is not none %}<p>核定 {{ row.approved_score|number }} 分</p>{% endif %}</div></li>{% endfor %}</ol>
+      {% if history %}<ol class="history">{% for row in history %}<li><div><strong>{{ role_names[row.stage] }}</strong> {{ badge(row.decision) }}<small>第 {{ row.round_no }} 轮 · {{ row.reviewed_at|date_cn }}</small>{% if row.opinion %}<p class="preserve">{{ row.opinion }}</p>{% endif %}{% if row.approved_score is not none %}<p>{{ '初审给分' if row.stage == 'initial' else '核定' }} {{ row.approved_score|number }} 分</p>{% endif %}</div></li>{% endfor %}</ol>
       {% else %}{{ blank('还没有审核记录', '保存决定后将生成第一条记录。') }}{% endif %}
+    </section>
+    <section class="panel">
+      <div class="section-head"><div><h2>监督异议</h2></div>{% if notes %}<span class="tag">{{ notes|length }} 条</span>{% endif %}</div>
+      {% for note in notes %}<div class="material"><strong>{{ note.reviewer_name }}</strong><small>{{ note.created_at|date_cn }}</small><p class="preserve">{{ note.note }}</p></div>{% else %}<p class="muted">暂无监督异议。</p>{% endfor %}
+      {% if supervisor %}
+      <form method="post" class="fields" action="{{ url_for('review_note', item_id=item.item_id) }}">
+        {{ hidden(csrf) }}
+        <label>提出异议<textarea name="note" rows="3" maxlength="2000" required placeholder="说明疑点，供初审与终审参考；不阻断流程"></textarea></label>
+        <button class="button secondary fit" type="submit">记录监督异议</button>
+      </form>
+      {% endif %}
     </section>
   </div>
   <aside class="side-stack">
@@ -43,7 +54,8 @@
       <form method="post" class="fields">
         {{ hidden(csrf) }}
         <label>审核意见<textarea name="opinion" rows="3" maxlength="2000" placeholder="驳回时须说明补正要求"></textarea></label>
-        {% if account.actor == 'final' %}<label>终审核定分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ ai.suggested_score|number if ai else '' }}" placeholder="通过时必填"></label>{% endif %}
+        {% if account.actor == 'initial' %}<label>初审给分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ ai.suggested_score|number if ai else '' }}" placeholder="通过时必填，将流转至终审并告知学生"></label>{% endif %}
+        {% if account.actor == 'final' %}<label>终审核定分<input type="number" name="score" min="0" max="{{ item.claimed_score|number }}" step=".01" value="{{ item.initial_score|number if item.initial_score is not none else (ai.suggested_score|number if ai else '') }}" placeholder="通过时必填，默认班级初审分"></label>{% endif %}
         <div class="actions"><button type="submit" class="button primary" name="decision" value="pass">审核通过</button><button type="submit" class="button danger-outline" name="decision" value="return">驳回</button></div>
       </form>
     </section>

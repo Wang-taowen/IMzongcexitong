@@ -17,7 +17,7 @@ import scoring
 
 
 ROLE_NAMES = {
-    "student": "学生", "initial": "班级初审", "counselor": "辅导员复审",
+    "student": "学生", "initial": "班级初审", "counselor": "辅导员监督",
     "final": "院系终审", "analyst": "统计分析员", "publisher": "公示管理员",
     "admin": "系统管理员",
 }
@@ -34,7 +34,7 @@ OPERATIONS = {
     "submit_form", "my_form_status", "my_result", "my_evidence", "review_queue", "read_review_item",
     "read_evidence", "review_item", "publish_year", "web_profile", "web_draft",
     "web_close_submissions", "web_projects", "web_base_scores", "set_base_assessment",
-    "web_ai_context", "web_ai_draft", "web_save_ai_draft",
+    "web_ai_context", "web_ai_draft", "web_save_ai_draft", "web_supervision_note",
 }
 SESSION_SECONDS = 8 * 60 * 60
 MAX_EVIDENCE = 5 * 1024 * 1024
@@ -602,30 +602,38 @@ def create_app(config=None):
     @require(*REVIEWERS)
     def review():
         years, year = choose_year()
-        selected = request.args.get("filter", "pending")
-        if selected not in {"pending", "returned", "completed", "all"}:
+        supervisor = g.account.actor == "counselor"
+        selected = request.args.get("filter", "all" if supervisor else "pending")
+        allowed = {"all", "flagged"} if supervisor else {"pending", "returned", "completed", "all"}
+        if selected not in allowed:
             abort(400)
         items = call("review_queue", year["year_id"], "all")[0] if year else []
-        buckets = {
-            "pending": [row for row in items if row["status"] == g.account.actor + "_pending"],
-            "returned": [row for row in items if row["status"] == "returned"],
-            "completed": [row for row in items if row["status"] == "approved"],
-            "all": items,
-        }
-        return render_template("review.html", title="审核工作台", years=years, year=year,
-                               buckets=buckets, selected=selected)
+        if supervisor:
+            buckets = {"all": items, "flagged": [row for row in items if row["note_count"]]}
+        else:
+            buckets = {
+                "pending": [row for row in items if row["status"] == g.account.actor + "_pending"],
+                "returned": [row for row in items if row["status"] == "returned"],
+                "completed": [row for row in items if row["status"] == "approved"],
+                "all": items,
+            }
+        return render_template("review.html", title="监督工作台" if supervisor else "审核工作台",
+                               years=years, year=year, buckets=buckets, selected=selected,
+                               supervisor=supervisor)
 
     @app.get("/review/<int:item_id>")
     @require(*REVIEWERS)
     def review_detail(item_id):
-        rows, files, history = call("read_review_item", item_id)
+        rows, files, history, notes = call("read_review_item", item_id)
         if not rows:
             abort(404)
         item = rows[0]
         ai_rows = call("web_ai_draft", item_id)[0]
         return render_template("review_detail.html", title="申报审核", item=item, files=files, history=history,
-                               ai=ai_rows[0] if ai_rows else None,
-                               actionable=item["status"] == g.account.actor + "_pending")
+                               ai=ai_rows[0] if ai_rows else None, notes=notes,
+                               supervisor=g.account.actor == "counselor",
+                               actionable=item["status"] == g.account.actor + "_pending"
+                               and g.account.actor in ("initial", "final"))
 
     @app.post("/review/<int:item_id>")
     @require(*REVIEWERS)
@@ -634,9 +642,28 @@ def create_app(config=None):
             decision = request.form.get("decision", "")
             if decision not in {"pass", "return"}:
                 raise ValueError("请选择审核结论。")
-            score = form_score("score", optional=True) if decision == "pass" and g.account.actor == "final" else None
+            if g.account.actor == "counselor":
+                raise ValueError("辅导员为监督角色，不参与审批。")
+            if decision == "pass" and not request.form.get("score", "").strip():
+                raise ValueError("通过时请填写分数。")
+            score = form_score("score") if decision == "pass" else None
             call("review_item", item_id, decision, request.form.get("opinion", "").strip(), score)
             flash("审核决定已保存。", "success")
+        except ValueError as error:
+            flash(str(error), "error")
+        except connector.Error as error:
+            flash(handle_db_error(error), "error")
+        return redirect(url_for("review_detail", item_id=item_id), code=303)
+
+    @app.post("/review/<int:item_id>/note")
+    @require("counselor")
+    def review_note(item_id):
+        try:
+            note = request.form.get("note", "").strip()
+            if not note:
+                raise ValueError("请填写异议内容。")
+            call("web_supervision_note", item_id, note)
+            flash("监督异议已记录，供初审与终审参考。", "success")
         except ValueError as error:
             flash(str(error), "error")
         except connector.Error as error:

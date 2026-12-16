@@ -109,9 +109,13 @@ class AssessmentWorkflow(unittest.TestCase):
         for item in (paper, book, project):
             self.assertIn(f"/review/{item}", queue)
         for item, score in ((paper, "2.4"), (book, "5"), (project, "3")):
-            self.assertIn("审核决定已保存", text(post(initial, f"/review/{item}", {"decision": "pass"})))
-            self.assertIn("审核决定已保存", text(post(counselor, f"/review/{item}", {"decision": "pass"})))
+            self.assertIn("审核决定已保存", text(post(initial, f"/review/{item}", {"decision": "pass", "score": score})))
             self.assertIn("审核决定已保存", text(post(final, f"/review/{item}", {"decision": "pass", "score": score})))
+        # v19：辅导员人在环外——审批被拒、可提异议；学生可见班级初审给分。
+        self.assertIn("监督角色", text(post(counselor, f"/review/{paper}", {"decision": "pass", "score": "2.4"})))
+        self.assertIn("监督异议已记录", text(post(counselor, f"/review/{paper}/note", {"note": "演示异议：请复核作者顺序"})))
+        self.assertIn("演示异议", text(initial.get(f"/review/{paper}")))
+        self.assertIn("班级初审 +2.40 分", text(student.get(f"/student?year={year}")))
 
         # v14：公示完整性守卫要求"在册学生要么建档、要么登记豁免"。
         # 本演示只为 S001/S002 建了网页账号，S006-S010 无账号可录分，由管理员登记不参评豁免。
