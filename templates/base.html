@@ -26,9 +26,12 @@
       {% if account.actor == 'initial' %}<a class="{{ 'current' if request.endpoint == 'base_scores' }}" href="{{ url_for('base_scores') }}"><span class="nav-ico" aria-hidden="true">▦</span>基础分录入</a>{% endif %}
       {% elif account.actor == 'publisher' %}
       <a class="current" href="{{ url_for('publication') }}"><span class="nav-ico" aria-hidden="true">◉</span>结果公示</a>
-      {% else %}
+      {% elif account.actor == 'analyst' %}
       <a class="current" href="{{ url_for('analytics') }}"><span class="nav-ico" aria-hidden="true">▥</span>测评统计</a>
+      {% elif account.actor == 'admin' %}
+      <a class="{{ 'current' if request.endpoint == 'admin_console' }}" href="{{ url_for('admin_console') }}"><span class="nav-ico" aria-hidden="true">⚙</span>账号管理</a>
       {% endif %}
+      <a class="{{ 'current' if request.endpoint == 'change_password' }}" href="{{ url_for('change_password') }}"><span class="nav-ico" aria-hidden="true">✎</span>修改密码</a>
     </nav>
     <div class="sidebar-bottom">
       <div class="identity"><span class="avatar">{{ account.name[-1] }}</span><div><strong>{{ account.name }}</strong><small>{{ role_names[account.actor] }}{% if account.class_id %} · {{ account.class_id }}{% endif %}</small></div></div>

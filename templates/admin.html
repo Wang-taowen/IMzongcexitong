@@ -1,0 +1,65 @@
+{% extends 'base.html' %}
+{% from 'components.html' import hidden, blank %}
+{% block body %}
+<div class="page-heading"><h1>账号与班级管理</h1><p>创建教职工账号、维护班级、重置密码。学生账号由学生本人注册。</p></div>
+<section class="panel">
+  <div class="section-head"><div><h2>创建教职工 / 管理账号</h2></div></div>
+  <form method="post" action="{{ url_for('admin_create_staff') }}" class="fields">
+    {{ hidden(csrf) }}
+    <label>角色<select name="role" required>
+      <option value="initial">班级初审</option>
+      <option value="counselor">辅导员复审</option>
+      <option value="final">院系终审</option>
+      <option value="publisher">公示管理员</option>
+      <option value="analyst">统计分析员</option>
+      <option value="admin">系统管理员</option>
+    </select></label>
+    <label>登录账号<input name="login_name" required maxlength="32" pattern="[A-Za-z0-9_]+" placeholder="如 teacher01"></label>
+    <label>姓名<input name="name" required maxlength="80"></label>
+    <label>绑定班级（初审必填）<select name="class_id"><option value="">不绑定</option>{% for row in classes %}<option value="{{ row.class_id }}">{{ row.class_id }} · {{ row.class_name }}</option>{% endfor %}</select></label>
+    <label>初始密码<input name="password" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+    <label>确认密码<input name="confirm" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+    <button class="button primary" type="submit">创建账号</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="section-head"><div><h2>添加班级</h2></div></div>
+  <form method="post" action="{{ url_for('admin_create_class') }}" class="fields">
+    {{ hidden(csrf) }}
+    <label>班级编号<input name="class_id" required maxlength="24" pattern="[A-Za-z0-9_]+" placeholder="如 IM03"></label>
+    <label>班级名称<input name="class_name" required maxlength="100" placeholder="如 信息管理三班"></label>
+    <button class="button primary" type="submit">添加班级</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="section-head"><div><h2>重置密码</h2></div></div>
+  <form method="post" action="{{ url_for('admin_reset_password') }}" class="fields">
+    {{ hidden(csrf) }}
+    <label>登录账号<input name="login_name" required maxlength="32" pattern="[A-Za-z0-9_]+"></label>
+    <label>新密码<input name="password" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+    <label>确认新密码<input name="confirm" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+    <button class="button primary" type="submit">重置密码</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="section-head"><div><h2>学生账号</h2></div></div>
+  {% if students %}
+  <div class="table-scroll"><table><thead><tr><th>学号</th><th>姓名</th><th>班级</th><th>入学年</th></tr></thead>
+    <tbody>{% for row in students %}<tr><td><strong>{{ row.student_id }}</strong></td><td>{{ row.student_name }}</td><td>{{ row.class_id }}</td><td>{{ row.grade_year }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}{{ blank('还没有学生注册', '学生在登录页自行注册后出现在这里。') }}{% endif %}
+</section>
+<section class="panel">
+  <div class="section-head"><div><h2>审核人员</h2></div></div>
+  {% if reviewers %}
+  <div class="table-scroll"><table><thead><tr><th>编号</th><th>姓名</th><th>角色</th><th>班级</th><th>登录账号</th></tr></thead>
+    <tbody>{% for row in reviewers %}<tr><td>{{ row.reviewer_id }}</td><td>{{ row.reviewer_name }}</td><td>{{ role_names[row.review_role] }}</td><td>{{ row.class_id or '院系范围' }}</td><td>{{ row.login_name }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}{{ blank('还没有审核人员', '在上方创建初审 / 辅导员 / 终审账号。') }}{% endif %}
+</section>
+<section class="panel">
+  <div class="section-head"><div><h2>数据库角色账号</h2></div></div>
+  {% if role_accounts %}
+  <div class="table-scroll"><table><thead><tr><th>登录账号</th><th>默认角色</th></tr></thead>
+    <tbody>{% for row in role_accounts %}<tr><td>{{ row.user }}</td><td>{{ row.role }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}{{ blank('暂无角色账号', '') }}{% endif %}
+</section>
+{% endblock %}

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from functools import wraps
@@ -19,6 +19,7 @@ import scoring
 ROLE_NAMES = {
     "student": "学生", "initial": "班级初审", "counselor": "辅导员复审",
     "final": "院系终审", "analyst": "统计分析员", "publisher": "公示管理员",
+    "admin": "系统管理员",
 }
 REVIEWERS = {"initial", "counselor", "final"}
 STATUSES = {
@@ -57,6 +58,8 @@ def create_app(config=None):
         MYSQL_HOST=os.getenv("SA_MYSQL_HOST", "127.0.0.1"),
         MYSQL_PORT=int(os.getenv("SA_MYSQL_PORT", "3306")),
         MYSQL_TLS_CA=os.getenv("SA_MYSQL_TLS_CA"),
+        ADMIN_MYSQL_USER=os.getenv("SA_ADMIN_MYSQL_USER"),
+        ADMIN_MYSQL_PASSWORD=os.getenv("SA_ADMIN_MYSQL_PASSWORD"),
         SESSION_COOKIE_SECURE=os.getenv("SA_HTTPS") == "1",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -224,13 +227,189 @@ def create_app(config=None):
                 ):
                     return Account(username, password, actor, person["name"], person["person_id"],
                                    person["class_id"], monotonic() + SESSION_SECONDS)
-            for actor in ("publisher", "analyst"):
+            for actor in ("publisher", "analyst", "admin"):
                 if f"sa_{actor}" in roles:
                     return Account(username, password, actor, ROLE_NAMES[actor], username,
                                    None, monotonic() + SESSION_SECONDS)
             return None
         finally:
             connection.close()
+
+    ACCOUNT_HOSTS = ("localhost", "127.0.0.1")
+    STAFF_ROLES = {"initial": "sa_reviewer", "counselor": "sa_reviewer", "final": "sa_reviewer",
+                   "publisher": "sa_publisher", "analyst": "sa_analyst", "admin": "sa_admin"}
+
+    def admin_connect():
+        if not app.config["ADMIN_MYSQL_USER"]:
+            abort(503, "服务器未配置账号管理连接。")
+        return connect(app.config["ADMIN_MYSQL_USER"], app.config["ADMIN_MYSQL_PASSWORD"])
+
+    def create_mysql_account(connection, username, password, role):
+        for host in ACCOUNT_HOSTS:
+            execute(connection, "CREATE USER %s@%s IDENTIFIED BY %s", (username, host, password))
+            execute(connection, "GRANT %s TO %s@%s", (role, username, host))
+            execute(connection, "SET DEFAULT ROLE %s TO %s@%s", (role, username, host))
+
+    def drop_mysql_account(connection, username):
+        for host in ACCOUNT_HOSTS:
+            execute(connection, "DROP USER IF EXISTS %s@%s", (username, host))
+
+    def valid_password(password, confirm):
+        if not 8 <= len(password) <= 256:
+            return "密码长度需为 8–256 位。"
+        if password != confirm:
+            return "两次输入的密码不一致。"
+        return None
+
+    @app.route("/register", methods=["GET", "POST"])
+    def register():
+        if g.account:
+            return redirect(url_for("home"))
+        with admin_connect() as connection:
+            classes = execute(connection, "SELECT class_id, class_name FROM class_group ORDER BY class_id")[0]
+            if request.method == "GET":
+                return render_template("register.html", classes=classes)
+            student_id = request.form.get("student_id", "").strip()
+            name = request.form.get("name", "").strip()
+            class_id = request.form.get("class_id", "")
+            grade = request.form.get("grade_year", "")
+            password = request.form.get("password", "")
+            problem = valid_password(password, request.form.get("confirm", ""))
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,24}", student_id):
+                problem = "学号只能包含字母、数字、下划线，长度 1–24 位。"
+            elif not 1 <= len(name) <= 80:
+                problem = "请填写姓名（80 字以内）。"
+            elif class_id not in {row["class_id"] for row in classes}:
+                problem = "请选择所在班级。"
+            elif not grade.isdigit() or not 2000 <= int(grade) <= 2100:
+                problem = "入学年格式不正确。"
+            elif execute(connection, "SELECT 1 FROM student WHERE student_id=%s OR login_name=%s",
+                         (student_id, student_id))[0]:
+                problem = "该学号已注册，请直接登录。"
+            if problem:
+                flash(problem, "error")
+                return render_template("register.html", classes=classes), 400
+            create_mysql_account(connection, student_id, password, "sa_student")
+            try:
+                execute(connection, "INSERT INTO student(student_id, student_name, class_id, grade_year, login_name)"
+                                    " VALUES (%s,%s,%s,%s,%s)", (student_id, name, class_id, int(grade), student_id))
+            except connector.Error:
+                drop_mysql_account(connection, student_id)
+                flash("注册未完成，请稍后重试。", "error")
+                return render_template("register.html", classes=classes), 400
+        flash("注册成功，请使用学号和密码登录。", "status")
+        return redirect(url_for("login"))
+
+    @app.route("/password", methods=["GET", "POST"])
+    @require()
+    def change_password():
+        if request.method == "GET":
+            return render_template("password.html")
+        password = request.form.get("password", "")
+        problem = valid_password(password, request.form.get("confirm", ""))
+        if problem:
+            flash(problem, "error")
+            return render_template("password.html"), 400
+        execute(db(), "ALTER USER USER() IDENTIFIED BY %s", (password,))
+        with account_lock:
+            accounts[session["token"]] = replace(g.account, password=password)
+        flash("密码已更新。", "status")
+        return redirect(url_for("home"))
+
+    @app.get("/admin")
+    @require("admin")
+    def admin_console():
+        with admin_connect() as connection:
+            students = execute(connection, "SELECT student_id, student_name, class_id, grade_year, login_name"
+                                           " FROM student ORDER BY student_id")[0]
+            reviewers = execute(connection, "SELECT reviewer_id, reviewer_name, review_role, class_id, login_name"
+                                            " FROM reviewer ORDER BY reviewer_id")[0]
+            classes = execute(connection, "SELECT class_id, class_name FROM class_group ORDER BY class_id")[0]
+            role_accounts = execute(connection, "SELECT d.user, d.default_role_user AS role FROM mysql.default_roles d"
+                                                " WHERE d.host='localhost' ORDER BY d.user")[0]
+        return render_template("admin.html", students=students, reviewers=reviewers,
+                               classes=classes, role_accounts=role_accounts)
+
+    @app.post("/admin/staff")
+    @require("admin")
+    def admin_create_staff():
+        role = request.form.get("role", "")
+        login_name = request.form.get("login_name", "").strip()
+        name = request.form.get("name", "").strip()
+        class_id = request.form.get("class_id", "") or None
+        password = request.form.get("password", "")
+        problem = valid_password(password, request.form.get("confirm", ""))
+        if role not in STAFF_ROLES:
+            problem = "请选择有效的角色。"
+        elif not re.fullmatch(r"[A-Za-z0-9_]{1,32}", login_name):
+            problem = "登录账号只能包含字母、数字、下划线，长度 1–32 位。"
+        elif not 1 <= len(name) <= 80:
+            problem = "请填写姓名（80 字以内）。"
+        if problem:
+            flash(problem, "error")
+            return redirect(url_for("admin_console"))
+        with admin_connect() as connection:
+            classes = {row["class_id"] for row in
+                       execute(connection, "SELECT class_id FROM class_group")[0]}
+            if role == "initial" and class_id not in classes:
+                flash("初审账号必须绑定一个已有班级。", "error")
+                return redirect(url_for("admin_console"))
+            if role != "initial":
+                class_id = None
+            used = execute(connection, "SELECT 1 FROM student WHERE login_name=%s", (login_name,))[0] or \
+                execute(connection, "SELECT 1 FROM reviewer WHERE login_name=%s", (login_name,))[0] or \
+                execute(connection, "SELECT 1 FROM mysql.user WHERE user=%s", (login_name,))[0]
+            if used:
+                flash("该登录账号已被占用。", "error")
+                return redirect(url_for("admin_console"))
+            create_mysql_account(connection, login_name, password, STAFF_ROLES[role])
+            if role in REVIEWERS:
+                try:
+                    next_id = execute(connection, "SELECT COALESCE(MAX(reviewer_id),0)+1 AS n FROM reviewer")[0][0]["n"]
+                    execute(connection, "INSERT INTO reviewer(reviewer_id, reviewer_name, review_role, class_id, login_name)"
+                                        " VALUES (%s,%s,%s,%s,%s)", (next_id, name, role, class_id, login_name))
+                except connector.Error:
+                    drop_mysql_account(connection, login_name)
+                    flash("账号创建未完成，请稍后重试。", "error")
+                    return redirect(url_for("admin_console"))
+        flash(f"已创建{ROLE_NAMES[role]}账号 {login_name}。", "status")
+        return redirect(url_for("admin_console"))
+
+    @app.post("/admin/class")
+    @require("admin")
+    def admin_create_class():
+        class_id = request.form.get("class_id", "").strip()
+        class_name = request.form.get("class_name", "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,24}", class_id) or not 1 <= len(class_name) <= 100:
+            flash("班级编号只能包含字母、数字、下划线；班级名称 100 字以内。", "error")
+            return redirect(url_for("admin_console"))
+        with admin_connect() as connection:
+            try:
+                execute(connection, "INSERT INTO class_group(class_id, class_name) VALUES (%s,%s)",
+                        (class_id, class_name))
+            except connector.Error:
+                flash("班级编号已存在或写入失败。", "error")
+                return redirect(url_for("admin_console"))
+        flash(f"已添加班级 {class_id}。", "status")
+        return redirect(url_for("admin_console"))
+
+    @app.post("/admin/reset")
+    @require("admin")
+    def admin_reset_password():
+        login_name = request.form.get("login_name", "").strip()
+        password = request.form.get("password", "")
+        problem = valid_password(password, request.form.get("confirm", ""))
+        if problem:
+            flash(problem, "error")
+            return redirect(url_for("admin_console"))
+        with admin_connect() as connection:
+            if not execute(connection, "SELECT 1 FROM mysql.user WHERE user=%s AND host='localhost'", (login_name,))[0]:
+                flash("该账号不存在。", "error")
+                return redirect(url_for("admin_console"))
+            for host in ACCOUNT_HOSTS:
+                execute(connection, "ALTER USER %s@%s IDENTIFIED BY %s", (login_name, host, password))
+        flash(f"已重置 {login_name} 的密码。", "status")
+        return redirect(url_for("admin_console"))
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -277,7 +456,8 @@ def create_app(config=None):
     @app.get("/")
     @require()
     def home():
-        destinations = {"student": "student_workspace", "publisher": "publication", "analyst": "analytics"}
+        destinations = {"student": "student_workspace", "publisher": "publication", "analyst": "analytics",
+                        "admin": "admin_console"}
         return redirect(url_for(destinations.get(g.account.actor, "review")))
 
     def choose_year(prefer_published=False):

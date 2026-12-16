@@ -82,6 +82,17 @@ def install_demo(client, port, state):
             cursor.execute(f"CREATE USER '{username}'@'localhost' IDENTIFIED BY %s", (password,))
             cursor.execute(f"GRANT '{role}' TO '{username}'@'localhost'")
             cursor.execute(f"SET DEFAULT ROLE '{role}' TO '{username}'@'localhost'")
+        for host in ("localhost", "127.0.0.1"):
+            cursor.execute(f"CREATE USER 'sa_web_admin'@'{host}' IDENTIFIED BY %s", (state["passwords"]["web_admin"],))
+            cursor.execute(f"GRANT CREATE USER ON *.* TO 'sa_web_admin'@'{host}'")
+            for role in ("sa_student", "sa_reviewer", "sa_publisher", "sa_analyst", "sa_admin"):
+                cursor.execute(f"GRANT '{role}' TO 'sa_web_admin'@'{host}' WITH ADMIN OPTION")
+            cursor.execute(f"SET DEFAULT ROLE 'sa_admin' TO 'sa_web_admin'@'{host}'")
+            cursor.execute(f"GRANT SELECT (user, host) ON mysql.user TO 'sa_web_admin'@'{host}'")
+            cursor.execute(f"GRANT SELECT ON mysql.default_roles TO 'sa_web_admin'@'{host}'")
+            cursor.execute(f"CREATE USER 'admin'@'{host}' IDENTIFIED BY %s", (state["passwords"]["admin_init"],))
+            cursor.execute(f"GRANT 'sa_admin' TO 'admin'@'{host}'")
+            cursor.execute(f"SET DEFAULT ROLE 'sa_admin' TO 'admin'@'{host}'")
 
 
 @contextmanager
@@ -113,6 +124,8 @@ def start_mysql(runtime, server_bin, client_bin):
             "root_password": secrets.token_urlsafe(32),
             "passwords": {actor: secrets.token_urlsafe(32) for actor in DEMO_USERS},
         }
+        state["passwords"]["web_admin"] = secrets.token_urlsafe(32)
+        state["passwords"]["admin_init"] = secrets.token_urlsafe(32)
     else:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         data_dir = (runtime / state["data_dir"]).resolve()
@@ -163,6 +176,8 @@ def start_mysql(runtime, server_bin, client_bin):
                 "MYSQL_PORT": port,
                 "MYSQL_TLS_CA": None,
                 "SESSION_COOKIE_SECURE": False,
+                "ADMIN_MYSQL_USER": "sa_web_admin",
+                "ADMIN_MYSQL_PASSWORD": state["passwords"]["web_admin"],
                 "DEMO_ACCOUNTS": {
                     actor: (username, state["passwords"][actor])
                     for actor, (username, _) in DEMO_USERS.items()

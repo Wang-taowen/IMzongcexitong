@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% from 'components.html' import hidden %}
+{% block body %}
+<div class="login-frame">
+  <section class="login-visual">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">信</span>
+      <span><strong>信息管理系</strong><small>学生综合测评</small></span>
+    </div>
+    <div class="login-copy">
+      <h1>学生注册</h1>
+      <p>使用本人学号创建账号，注册后以学号和密码登录，提交材料并跟进审核进度。</p>
+    </div>
+    <div class="cover-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+  </section>
+  <section class="login-form">
+    <h2>创建学生账号</h2>
+    <form method="post" class="fields">
+      {{ hidden(csrf) }}
+      <label>学号<input name="student_id" required maxlength="24" pattern="[A-Za-z0-9_]+" autocomplete="username" placeholder="如 2500016649"></label>
+      <label>姓名<input name="name" required maxlength="80" autocomplete="name"></label>
+      <label>班级<select name="class_id" required>{% for row in classes %}<option value="{{ row.class_id }}">{{ row.class_id }} · {{ row.class_name }}</option>{% endfor %}</select></label>
+      <label>入学年<select name="grade_year">{% for y in [2026, 2025, 2024, 2023] %}<option value="{{ y }}" {{ 'selected' if y == 2025 }}>{{ y }}</option>{% endfor %}</select></label>
+      <label>密码<input name="password" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+      <label>确认密码<input name="confirm" type="password" required minlength="8" maxlength="256" autocomplete="new-password"></label>
+      <button class="button primary" type="submit">注册 <span aria-hidden="true">→</span></button>
+    </form>
+    <p class="muted">已有账号？<a class="text-link" href="{{ url_for('login') }}">返回登录</a></p>
+  </section>
+</div>
+{% endblock %}
