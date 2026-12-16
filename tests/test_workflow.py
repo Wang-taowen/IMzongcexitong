@@ -93,10 +93,17 @@ class AssessmentWorkflow(unittest.TestCase):
         book = save(102, "学术专著，第一作者", "5")
         project = save(103, "独立完成校级课题", "3")
         for item, name in ((paper, "论文证明.txt"), (book, "著作证明.txt"), (project, "课题证明.txt")):
-            self.assertIn("证明材料已上传", text(post(student, "/student/action/upload", {
+            self.assertIn("已上传 1 份证明材料", text(post(student, "/student/action/upload", {
                 "year": year, "item_id": item, "evidence": (BytesIO(b"proof-" + name.encode()), name),
             })))
+        self.assertIn("已上传 2 份证明材料", text(post(student, "/student/action/upload", {
+            "year": year, "item_id": paper,
+            "evidence": [(BytesIO(b"proof-a"), "录用通知.txt"), (BytesIO(b"proof-b"), "检索证明.txt")],
+        })))
         self.assertIn("提交成功", text(post(student, "/student/action/submit", {"year": year})))
+        submitted_page = text(student.get(f"/student?year={year}"))
+        for name in ("论文证明.txt", "录用通知.txt", "检索证明.txt"):
+            self.assertIn(name, submitted_page)
 
         queue = text(initial.get(f"/review?year={year}"))
         for item in (paper, book, project):

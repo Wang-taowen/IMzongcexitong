@@ -31,13 +31,14 @@ STATUSES = {
 }
 OPERATIONS = {
     "save_form", "reopen_form", "save_item", "withdraw_item", "add_evidence", "remove_evidence",
-    "submit_form", "my_form_status", "my_result", "review_queue", "read_review_item",
+    "submit_form", "my_form_status", "my_result", "my_evidence", "review_queue", "read_review_item",
     "read_evidence", "review_item", "publish_year", "web_profile", "web_draft",
     "web_close_submissions", "web_projects", "web_base_scores", "set_base_assessment",
     "web_ai_context", "web_ai_draft", "web_save_ai_draft",
 }
 SESSION_SECONDS = 8 * 60 * 60
 MAX_EVIDENCE = 5 * 1024 * 1024
+MAX_EVIDENCE_FILES = 10
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ def create_app(config=None):
         SESSION_COOKIE_SECURE=os.getenv("SA_HTTPS") == "1",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        MAX_CONTENT_LENGTH=MAX_EVIDENCE + 128 * 1024,
+        MAX_CONTENT_LENGTH=MAX_EVIDENCE * MAX_EVIDENCE_FILES + 128 * 1024,
         MAX_FORM_MEMORY_SIZE=96 * 1024,
         DEMO_ACCOUNTS={},
     )
@@ -487,10 +488,11 @@ def create_app(config=None):
             form = form_rows[0] if form_rows else None
             projects = call("web_projects", year["year_id"])[0]
             if form and form["status"] == "draft":
-                notes, draft_items, materials = call("web_draft", year["year_id"])
+                notes, draft_items, _materials = call("web_draft", year["year_id"])
                 form["notes"] = notes[0]["notes"] if notes else ""
                 draft = {row["item_id"]: row for row in draft_items}
-                for material in materials:
+            for material in call("my_evidence", year["year_id"])[0]:
+                if material["active"]:
                     attachments.setdefault(material["item_id"], []).append(material)
         names = {p["project_id"]: p["project_name"] for p in projects}
         return render_template("student.html", title="我的申报", years=years, year=year, form=form,
@@ -544,15 +546,28 @@ def create_app(config=None):
                               request.form.get("details", "").strip(), form_score("claimed_score"), date,
                               paper_title, is_corresponding)
                 edit = result[0][0]["item_id"]
-                message = "条目已保存，可在下方添加证明材料。"
+                uploaded = 0
+                for attachment in request.files.getlist("evidence"):
+                    if attachment and attachment.filename:
+                        if uploaded >= MAX_EVIDENCE_FILES:
+                            raise ValueError("一次最多上传 10 份证明材料。")
+                        filename = attachment.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                        call("add_evidence", year, edit, filename, attachment.stream.read(MAX_EVIDENCE + 1))
+                        uploaded += 1
+                message = f"条目已保存，一并上传 {uploaded} 份证明材料。" if uploaded else "条目已保存。"
             elif action == "upload":
                 edit = form_int("item_id")
-                attachment = request.files.get("evidence")
-                if not attachment or not attachment.filename:
+                uploaded = 0
+                for attachment in request.files.getlist("evidence"):
+                    if attachment and attachment.filename:
+                        if uploaded >= MAX_EVIDENCE_FILES:
+                            raise ValueError("一次最多上传 10 份证明材料。")
+                        filename = attachment.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                        call("add_evidence", year, edit, filename, attachment.stream.read(MAX_EVIDENCE + 1))
+                        uploaded += 1
+                if not uploaded:
                     raise ValueError("请选择要上传的文件。")
-                filename = attachment.filename.replace("\\", "/").rsplit("/", 1)[-1]
-                call("add_evidence", year, edit, filename, attachment.stream.read(MAX_EVIDENCE + 1))
-                message = "证明材料已上传。"
+                message = f"已上传 {uploaded} 份证明材料。"
             elif action in {"withdraw", "remove", "submit", "reopen"}:
                 procedure, field, message = {
                     "withdraw": ("withdraw_item", "item_id", "条目已撤销。"),

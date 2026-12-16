@@ -41,7 +41,7 @@
       <div class="item-list">
       {% for item in items %}
         <article class="item-row">
-          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}</div></div>
+          <div class="item-title"><span class="row-icon" aria-hidden="true">◇</span><div><strong>{{ project_names.get(item.project_id, item.project_id) }}</strong><small>条目 #{{ item.item_id }}{% if item.final_score is not none %} · 核定 {{ item.final_score | number }} 分{% endif %}</small>{% if item.paper_title %}<small>{{ item.paper_title }}{{ ' · 通讯作者' if item.is_corresponding else '' }}</small>{% endif %}{% for file in attachments.get(item.item_id, []) %}<small class="file-tag">▤ {{ file.file_name }}</small>{% endfor %}</div></div>
           {{ badge(item.status) }}
           {% if can_edit and item.item_id in draft %}<a class="text-link" href="{{ url_for('student_workspace', year=year.year_id, edit=item.item_id, _anchor='edit-item') }}">编辑</a>{% endif %}
           {% if item.return_reason %}<p class="return-reason">第 {{ item.returned_in_round }} 轮驳回意见 · {{ item.return_reason }}</p>{% endif %}
@@ -57,7 +57,7 @@
         <details class="editor" id="edit-item" {{ 'open' if entry or not items }}>
           <summary>{{ '编辑条目 #' ~ entry.item_id if entry else '新增申报条目' }}</summary>
           <div class="editor-body">
-          <form class="fields" method="post" action="{{ url_for('student_action', action='item') }}">
+          <form class="fields" method="post" enctype="multipart/form-data" action="{{ url_for('student_action', action='item') }}">
             {{ hidden(csrf, year.year_id) }}
             {% if entry %}<input type="hidden" name="item_id" value="{{ entry.item_id }}">{% endif %}
             <label>测评项目<select required name="project_id">
@@ -78,19 +78,17 @@
                 <option value="1" {{ 'selected' if entry and entry.is_corresponding == 1 }}>是（含导师一作、本人通讯）</option>
               </select></label>
             </fieldset>
+            <label>证明材料 <span class="muted">(可多选，保存条目时一并上传；单份不超过 5 MiB)</span><input type="file" name="evidence" multiple data-evidence-input></label>
             <div class="actions"><button class="button primary fit" type="submit">保存条目</button>{% if entry %}<a class="button secondary" href="{{ url_for('student_workspace', year=year.year_id, _anchor='edit-item') }}">新建其他条目</a>{% endif %}</div>
           </form>
           {% if entry %}
             <div class="attachment-block">
-              <h3>证明材料</h3>
+              <h3>已上传证明材料</h3>
               {% for file in attachments.get(entry.item_id, []) %}
               <div class="file-row"><span>{{ file.file_name }}</span><form method="post" action="{{ url_for('student_action', action='remove') }}">{{ hidden(csrf, year.year_id) }}<input type="hidden" name="item_id" value="{{ entry.item_id }}"><input type="hidden" name="evidence_id" value="{{ file.evidence_id }}"><button type="submit" class="quiet">移除</button></form></div>
+              {% else %}
+              <p class="muted">暂无材料，可在上方选择文件后保存条目。</p>
               {% endfor %}
-              <form class="fields" method="post" enctype="multipart/form-data" action="{{ url_for('student_action', action='upload') }}">
-                {{ hidden(csrf, year.year_id) }}<input type="hidden" name="item_id" value="{{ entry.item_id }}">
-                <label>选择文件 <span class="muted">最多 5 MiB</span><input type="file" name="evidence" required></label>
-                <button class="button secondary fit" type="submit">上传材料</button>
-              </form>
             </div>
             <form method="post" class="withdraw-form" action="{{ url_for('student_action', action='withdraw') }}" data-confirm="撤销这条申报？">
               {{ hidden(csrf, year.year_id) }}<input type="hidden" name="item_id" value="{{ entry.item_id }}"><button class="quiet danger" type="submit">撤销条目</button>
@@ -102,7 +100,7 @@
           <summary>修改填报说明</summary>
           <form method="post" class="fields editor-body" action="{{ url_for('student_action', action='form') }}">{{ hidden(csrf, year.year_id) }}<label>填报说明<textarea rows="3" name="notes" maxlength="2000">{{ form.notes or '' }}</textarea></label><button class="button secondary fit">保存说明</button></form>
         </details>
-        <div class="panel-footer"><form method="post" action="{{ url_for('student_action', action='submit') }}">{{ hidden(csrf, year.year_id) }}<button class="button primary" {{ 'disabled' if not draft }}>提交审核 <span aria-hidden="true">→</span></button></form></div>
+        <div class="panel-footer"><form method="post" action="{{ url_for('student_action', action='submit') }}">{{ hidden(csrf, year.year_id) }}<button class="button primary" data-submit-review data-originally-disabled="{{ 1 if not draft else 0 }}" {{ 'disabled' if not draft }}>提交审核 <span aria-hidden="true">→</span></button></form><small class="muted" data-upload-hint hidden>已选择证明材料：请先点"保存条目"上传，再提交审核。</small></div>
       {% elif can_edit and form.status == 'submitted' %}
         <div class="panel-footer"><form method="post" action="{{ url_for('student_action', action='reopen') }}" data-confirm="撤回后，重新提交的条目将从初审开始。确认撤回？">{{ hidden(csrf, year.year_id) }}<button class="button secondary">撤回并修改</button></form></div>
       {% endif %}
