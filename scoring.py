@@ -75,10 +75,12 @@ def _chat(messages: list[dict]) -> str:
         raise AIError("未配置 DEEPSEEK_API_KEY")
     base = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
     payload = json.dumps({
-        "model": os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        "model": os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
         "messages": messages,
         "temperature": 0,
         "max_tokens": 900,
+        # 初审只做结构化提取，关闭思考模式省输出 token（思考链按输出计费）。
+        "thinking": {"type": "disabled"},
     }).encode("utf-8")
     request = urllib.request.Request(base + "/chat/completions", data=payload, headers={
         "Content-Type": "application/json",
@@ -266,7 +268,7 @@ def generate(context: dict) -> dict:
     cap = _number(context.get("score_cap"), 0.0) or 0.0
     claimed = _number(context.get("claimed_score"), 0.0) or 0.0
     rule_key = context.get("rule_key") or "other"
-    model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    model = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
     fallback = {
         "source": "rule",
         "model": "fallback",
